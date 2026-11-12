@@ -1,6 +1,29 @@
 spring:
   application:
     name: api-service
+  datasource:
+    # Defaults match docker-compose.yml. Override with environment variables elsewhere.
+    url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
+    username: ${GOMMAGE_DB_USER:gommage}
+    password: ${GOMMAGE_DB_PASSWORD:gommage}
+  jpa:
+    # Flyway owns the schema. Hibernate only checks that the entities match it.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
 
 server:
   port: 8080
+
+gommage:
+  jobs:
+    languages: [python]
+    max-code-bytes: 65536
+    default-limits:
+      cpu-millis: 500
+      memory-mb: 256
+      timeout-sec: 10
+    max-limits:
+      cpu-millis: 2000
+      memory-mb: 1024
+      timeout-sec: 60

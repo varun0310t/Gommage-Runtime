@@ -34,3 +34,6 @@ build/
 
 # The Gradle wrapper jar is the one jar that belongs in the repository
 !gradle/wrapper/gradle-wrapper.jar
+
+# Local API request collections
+postman/

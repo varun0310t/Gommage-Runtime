@@ -25,9 +25,9 @@ subprojects {
 
     dependencies {
         // One BOM for all modules, so shared libraries resolve to the same version everywhere.
-        implementation platform(libs.spring.boot.bom)
-        testImplementation libs.junit.jupiter
-        testRuntimeOnly libs.junit.launcher
+        implementation platform(rootProject.libs.spring.boot.bom)
+        testImplementation rootProject.libs.junit.jupiter
+        testRuntimeOnly rootProject.libs.junit.launcher
     }
 
     tasks.withType(Test).configureEach {
