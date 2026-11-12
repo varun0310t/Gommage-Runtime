@@ -1,0 +1,36 @@
+plugins {
+    id 'base'
+    alias(libs.plugins.spring.boot) apply false
+}
+
+allprojects {
+    group = 'io.gommage'
+    version = '0.1.0-SNAPSHOT'
+}
+
+// Settings shared by every module. Each module's own build file only adds its dependencies.
+subprojects {
+    apply plugin: 'java'
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(25)
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.compilerArgs.add('-parameters')
+    }
+
+    dependencies {
+        // One BOM for all modules, so shared libraries resolve to the same version everywhere.
+        implementation platform(libs.spring.boot.bom)
+        testImplementation libs.junit.jupiter
+        testRuntimeOnly libs.junit.launcher
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+    }
+}
