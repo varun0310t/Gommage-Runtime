@@ -27,6 +27,24 @@ jobs:
           java-version: '25'
           cache: gradle
 
+      - name: Build the sandbox-python image
+        run: docker build -t sandbox-python images/python
+
+      # Runs one script with the same restrictions a real job gets, and without --user, so it
+      # also proves the image is non-root by default. mktemp makes the directory private to
+      # the runner's user; the container's user needs to read it, hence the chmod.
+      - name: Smoke-test the sandbox-python image
+        run: |
+          dir=$(mktemp -d)
+          chmod 755 "$dir"
+          printf 'import os\nprint("hello from uid", os.getuid())\n' > "$dir/main.py"
+          out=$(docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
+            --memory 256m --memory-swap 256m --cpus 0.5 --pids-limit 64 \
+            --cap-drop ALL --security-opt no-new-privileges --ulimit nofile=256 \
+            -v "$dir:/job:ro" sandbox-python)
+          echo "$out"
+          test "$out" = "hello from uid 65534"
+
       # Compiles every module and runs the tests. The API tests start a PostgreSQL container
       # through Testcontainers; the runner already has Docker.
       - name: Build and test
