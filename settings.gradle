@@ -1,0 +1,10 @@
+rootProject.name = 'gommage-runtime'
+
+dependencyResolutionManagement {
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+    repositories {
+        mavenCentral()
+    }
+}
+
+include 'common', 'api-service', 'worker-service'
