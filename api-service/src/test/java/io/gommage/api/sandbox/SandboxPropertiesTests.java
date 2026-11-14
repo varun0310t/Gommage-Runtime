@@ -8,11 +8,17 @@ import org.springframework.boot.test.context.ConfigDataApplicationContextInitial
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.StandardEnvironment;
 
 /** Loads application.yaml without starting the web server or the database. */
 class SandboxPropertiesTests {
 
+    // The first initializer hides the machine's environment variables from these tests, so a
+    // GOMMAGE_JOBS_DIR set on the machine running them cannot change the result.
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withInitializer(context -> context.getEnvironment()
+                    .getPropertySources()
+                    .remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME))
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withUserConfiguration(Config.class);
 
