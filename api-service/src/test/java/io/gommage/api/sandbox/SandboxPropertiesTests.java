@@ -2,6 +2,7 @@ package io.gommage.api.sandbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.gommage.sandbox.SandboxProperties;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;

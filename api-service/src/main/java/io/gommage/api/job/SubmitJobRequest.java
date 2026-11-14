@@ -11,9 +11,12 @@ public record SubmitJobRequest(
         String stdin,
         @Valid Limits limits) {
 
-    /** Every field is optional. A missing one takes the server default. */
+    /**
+     * Every field is optional. A missing one takes the server default. cpuMillicores is a CPU limit
+     * in thousandths of one core: 500 is half a core.
+     */
     public record Limits(
-            @Positive Integer cpuMillis,
+            @Positive Integer cpuMillicores,
             @Positive Integer memoryMb,
             @Positive Integer timeoutSec) {
     }

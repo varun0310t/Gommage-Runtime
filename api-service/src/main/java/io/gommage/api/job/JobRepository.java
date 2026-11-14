@@ -1,12 +1,76 @@
 package io.gommage.api.job;
 
+import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Every status change is one UPDATE that names the status it expects to find. If the job is no
+ * longer in that status, the update changes no rows and returns 0, and the caller backs off. That
+ * is what keeps a job from running twice and a final status from being overwritten.
+ */
 public interface JobRepository extends JpaRepository<Job, UUID> {
 
     Page<Job> findByStatus(JobStatus status, Pageable pageable);
+
+    /** The ids of the jobs that are QUEUED or RUNNING. */
+    @Query("select j.id from Job j where j.status in (QUEUED, RUNNING)")
+    List<UUID> findUnfinishedIds();
+
+    /**
+     * Takes a QUEUED job for running.
+     *
+     * @return 1 if this call took the job, 0 if it was not QUEUED any more
+     */
+    @Modifying
+    @Transactional
+    @Query("update Job j set j.status = RUNNING, j.startedAt = :now where j.id = :id and j.status = QUEUED")
+    int claim(UUID id, Instant now);
+
+    /**
+     * Writes the final status and result of a RUNNING job.
+     *
+     * @return 1 if the result was written, 0 if the job was not RUNNING any more
+     */
+    @Modifying
+    @Transactional
+    @Query("""
+            update Job j
+            set j.status = :status, j.failureReason = :failureReason, j.exitCode = :exitCode,
+                j.stdout = :stdout, j.stderr = :stderr, j.outputTruncated = :outputTruncated,
+                j.durationMs = :durationMs, j.finishedAt = :now
+            where j.id = :id and j.status = RUNNING
+            """)
+    int finish(
+            UUID id,
+            JobStatus status,
+            FailureReason failureReason,
+            Integer exitCode,
+            String stdout,
+            String stderr,
+            boolean outputTruncated,
+            Long durationMs,
+            Instant now);
+
+    /**
+     * Fails a job that was QUEUED or RUNNING when the process handling it stopped.
+     *
+     * @return 1 if the job was failed, 0 if it had already finished
+     */
+    @Modifying
+    @Transactional
+    @Query("""
+            update Job j
+            set j.status = FAILED, j.failureReason = WORKER_LOST, j.finishedAt = :now
+            where j.id = :id and j.status in (QUEUED, RUNNING)
+            """)
+    int failAsLost(UUID id, Instant now);
 }

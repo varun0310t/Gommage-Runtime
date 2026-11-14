@@ -17,14 +17,15 @@ server:
 
 gommage:
   jobs:
-    languages: [python]
+    # How many jobs run at the same time. The rest wait in line as QUEUED.
+    max-concurrent: 4
     max-code-bytes: 65536
     default-limits:
-      cpu-millis: 500
+      cpu-millicores: 500
       memory-mb: 256
       timeout-sec: 10
     max-limits:
-      cpu-millis: 2000
+      cpu-millicores: 2000
       memory-mb: 1024
       timeout-sec: 60
   sandbox:
@@ -33,3 +34,11 @@ gommage:
     # which by default means the home directory, so the default is there. On a server running
     # plain Docker, set GOMMAGE_JOBS_DIR to a dedicated path such as /var/sandbox/jobs.
     jobs-dir: ${GOMMAGE_JOBS_DIR:${user.home}/.gommage/jobs}
+    # The languages a job can be written in. For each: the image to run, the file name the code is
+    # saved under, and the command. The job folder is mounted at /job; it holds the code file and
+    # a file named stdin, which is empty when the job sent no stdin.
+    languages:
+      python:
+        image: sandbox-python
+        file: main.py
+        command: [sh, -c, "exec python /job/main.py < /job/stdin"]

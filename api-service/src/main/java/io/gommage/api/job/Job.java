@@ -1,5 +1,6 @@
 package io.gommage.api.job;
 
+import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -13,8 +14,10 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * One row of the jobs table. The table also has columns the worker will use (worker_id,
- * container_id, attempt, heartbeat_at, failure_reason); they are mapped when that code exists.
+ * One row of the jobs table. A job is created as QUEUED; every change after that is made by an
+ * update query in {@link JobRepository} that checks the current status, so this class has no
+ * setters. The table also has columns the worker will use (worker_id, container_id, attempt,
+ * heartbeat_at); they are mapped when that code exists.
  */
 @Entity
 @Table(name = "jobs")
@@ -28,6 +31,9 @@ public class Job {
     @Column(nullable = false)
     private JobStatus status;
 
+    @Enumerated(EnumType.STRING)
+    private FailureReason failureReason;
+
     @Column(nullable = false)
     private String language;
 
@@ -37,7 +43,7 @@ public class Job {
     private String stdin;
 
     @Column(nullable = false)
-    private int cpuMillis;
+    private int cpuMillicores;
 
     @Column(nullable = false)
     private int memoryMb;
@@ -70,29 +76,15 @@ public class Job {
     }
 
     /** A new job, waiting to run. */
-    public Job(String language, String code, String stdin, int cpuMillis, int memoryMb, int timeoutSec) {
+    public Job(String language, String code, String stdin, int cpuMillicores, int memoryMb, int timeoutSec) {
         this.status = JobStatus.QUEUED;
         this.language = language;
         this.code = code;
         this.stdin = stdin;
-        this.cpuMillis = cpuMillis;
+        this.cpuMillicores = cpuMillicores;
         this.memoryMb = memoryMb;
         this.timeoutSec = timeoutSec;
         this.createdAt = Instant.now();
-    }
-
-    public void start(Instant at) {
-        this.status = JobStatus.RUNNING;
-        this.startedAt = at;
-    }
-
-    public void succeed(String stdout, String stderr, long durationMs, Instant at) {
-        this.status = JobStatus.SUCCEEDED;
-        this.exitCode = 0;
-        this.stdout = stdout;
-        this.stderr = stderr;
-        this.durationMs = durationMs;
-        this.finishedAt = at;
     }
 
     public UUID getId() {
@@ -101,6 +93,10 @@ public class Job {
 
     public JobStatus getStatus() {
         return status;
+    }
+
+    public FailureReason getFailureReason() {
+        return failureReason;
     }
 
     public String getLanguage() {
@@ -115,8 +111,8 @@ public class Job {
         return stdin;
     }
 
-    public int getCpuMillis() {
-        return cpuMillis;
+    public int getCpuMillicores() {
+        return cpuMillicores;
     }
 
     public int getMemoryMb() {
