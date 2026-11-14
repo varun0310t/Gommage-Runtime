@@ -32,5 +32,11 @@ subprojects {
 
     tasks.withType(Test).configureEach {
         useJUnitPlatform()
+        // Print the whole message of a failed test, expected and actual values included, so a
+        // failure in CI can be understood from the build log alone.
+        testLogging {
+            events 'failed'
+            exceptionFormat = 'full'
+        }
     }
 }

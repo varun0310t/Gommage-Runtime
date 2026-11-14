@@ -123,7 +123,8 @@ class DockerSandboxRunnerTests {
     void aJobThatUsesTooMuchMemoryIsKilled() throws Exception {
         SandboxResult result = run(spec("data = b'x' * (200 * 1024 * 1024)\nprint(len(data))", null, 32, 10));
 
-        assertThat(result.outcome()).isEqualTo(Outcome.OOM_KILLED);
+        assertThat(result.outcome()).as("result: %s", result).isEqualTo(Outcome.OOM_KILLED);
+        assertThat(result.exitCode()).isEqualTo(137);
         assertThat(result.stdout()).isEmpty();
     }
 

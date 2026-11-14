@@ -49,6 +49,9 @@ public final class DockerSandboxRunner implements SandboxRunner {
 
     private static final String STDIN_FILE = "stdin";
 
+    /** What a process killed by SIGKILL exits with: 128 plus the signal number, 9. */
+    private static final int EXIT_CODE_SIGKILL = 137;
+
     /** How long to wait, after the container has stopped, for the last of its output. */
     private static final int OUTPUT_DRAIN_SECONDS = 5;
 
@@ -94,10 +97,10 @@ public final class DockerSandboxRunner implements SandboxRunner {
 
                 InspectContainerResponse.ContainerState state =
                         docker.inspectContainerCmd(containerId).exec().getState();
+                int exitCode = state.getExitCodeLong() == null ? -1 : state.getExitCodeLong().intValue();
                 Outcome outcome = timedOut
                         ? Outcome.TIMED_OUT
-                        : Boolean.TRUE.equals(state.getOOMKilled()) ? Outcome.OOM_KILLED : Outcome.EXITED;
-                int exitCode = state.getExitCodeLong() == null ? -1 : state.getExitCodeLong().intValue();
+                        : killedForMemory(state, exitCode) ? Outcome.OOM_KILLED : Outcome.EXITED;
                 return new SandboxResult(
                         outcome, exitCode, output.stdout(), output.stderr(), output.truncated(), durationMs);
             }
@@ -126,6 +129,20 @@ public final class DockerSandboxRunner implements SandboxRunner {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the kernel killed the job for going over its memory limit.
+     *
+     * <p>Docker's own OOMKilled flag is not enough: Docker learns of the kill through a separate
+     * event, and on some hosts the container is reported as stopped before that event arrives,
+     * so the flag is still false. The exit code fills the gap. A job that was not stopped by the
+     * timeout and still died of SIGKILL was killed by the kernel, because the job runs in its own
+     * process namespace and nothing else can signal it. The one exception is code that sends
+     * SIGKILL to itself, which is then reported as out of memory too.
+     */
+    private static boolean killedForMemory(InspectContainerResponse.ContainerState state, int exitCode) {
+        return Boolean.TRUE.equals(state.getOOMKilled()) || exitCode == EXIT_CODE_SIGKILL;
     }
 
     @Override
