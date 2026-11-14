@@ -61,6 +61,21 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             Instant now);
 
     /**
+     * Cancels a job that has not finished. A QUEUED job then never runs. A RUNNING job is stopped
+     * separately; its result is dropped, because {@link #finish} only writes to a RUNNING job.
+     *
+     * @return 1 if the job was cancelled, 0 if it had already finished
+     */
+    @Modifying
+    @Transactional
+    @Query("""
+            update Job j
+            set j.status = CANCELLED, j.finishedAt = :now
+            where j.id = :id and j.status in (QUEUED, RUNNING)
+            """)
+    int cancel(UUID id, Instant now);
+
+    /**
      * Fails a job that was QUEUED or RUNNING when the process handling it stopped.
      *
      * @return 1 if the job was failed, 0 if it had already finished

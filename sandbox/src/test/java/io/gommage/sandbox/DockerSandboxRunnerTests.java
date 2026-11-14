@@ -12,6 +12,9 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -191,6 +194,33 @@ class DockerSandboxRunnerTests {
         JobSpec spec = new JobSpec(UUID.randomUUID(), "cobol", "DISPLAY 'HI'.", null, 500, 256, 10);
 
         assertThatThrownBy(() -> runner.run(spec)).isInstanceOf(SandboxException.class);
+    }
+
+    @Test
+    void killStopsARunningJobLongBeforeItsTimeLimit() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
+            try {
+                return runner.run(new JobSpec(
+                        jobId, "python", "import time\nprint('started')\ntime.sleep(60)", null, 500, 256, 60));
+            } catch (SandboxException e) {
+                throw new CompletionException(e);
+            }
+        });
+        while (containersOf(jobId) == 0) {
+            Thread.sleep(50);
+        }
+
+        assertThat(runner.kill(jobId)).isTrue();
+
+        SandboxResult result = job.get(15, TimeUnit.SECONDS);
+        assertThat(result.outcome()).isEqualTo(Outcome.CANCELLED);
+        assertThat(result.durationMs()).isLessThan(15_000);
+    }
+
+    @Test
+    void killOfAJobThatIsNotRunningHereReturnsFalse() {
+        assertThat(runner.kill(UUID.randomUUID())).isFalse();
     }
 
     @Test

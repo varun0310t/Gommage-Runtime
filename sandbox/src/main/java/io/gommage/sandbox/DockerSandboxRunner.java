@@ -25,7 +25,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +60,9 @@ public final class DockerSandboxRunner implements SandboxRunner {
     private final DockerClient docker;
     private final SandboxProperties properties;
 
+    /** The jobs inside {@link #run} right now. A job's flag turns true when it is cancelled. */
+    private final Map<UUID, AtomicBoolean> running = new ConcurrentHashMap<>();
+
     public DockerSandboxRunner(DockerClient docker, SandboxProperties properties) {
         this.docker = docker;
         this.properties = properties;
@@ -71,9 +76,16 @@ public final class DockerSandboxRunner implements SandboxRunner {
         }
         Path jobDir = jobDir(spec.jobId());
         String containerId = null;
+        AtomicBoolean cancelled = new AtomicBoolean();
+        running.put(spec.jobId(), cancelled);
         try {
             writeJobFiles(jobDir, language, spec);
             containerId = createContainer(spec, language, jobDir);
+            if (cancelled.get()) {
+                // Cancelled before the container was started. kill() found it not running and
+                // left it alone, so it must not be started now.
+                return new SandboxResult(Outcome.CANCELLED, -1, "", "", false, 0);
+            }
 
             long startedAt = System.nanoTime();
             docker.startContainerCmd(containerId).exec();
@@ -98,9 +110,14 @@ public final class DockerSandboxRunner implements SandboxRunner {
                 InspectContainerResponse.ContainerState state =
                         docker.inspectContainerCmd(containerId).exec().getState();
                 int exitCode = state.getExitCodeLong() == null ? -1 : state.getExitCodeLong().intValue();
-                Outcome outcome = timedOut
-                        ? Outcome.TIMED_OUT
-                        : killedForMemory(state, exitCode) ? Outcome.OOM_KILLED : Outcome.EXITED;
+                Outcome outcome;
+                if (cancelled.get()) {
+                    outcome = Outcome.CANCELLED;
+                } else if (timedOut) {
+                    outcome = Outcome.TIMED_OUT;
+                } else {
+                    outcome = killedForMemory(state, exitCode) ? Outcome.OOM_KILLED : Outcome.EXITED;
+                }
                 return new SandboxResult(
                         outcome, exitCode, output.stdout(), output.stderr(), output.truncated(), durationMs);
             }
@@ -115,6 +132,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
         } catch (IOException | RuntimeException e) {
             throw new SandboxException("Could not run job " + spec.jobId() + ": " + e.getMessage(), e);
         } finally {
+            running.remove(spec.jobId());
             // An interrupted thread cannot talk to Docker: the call fails at once. The cleanup has
             // to happen anyway, so the interrupt is set aside for its duration and restored after.
             boolean interrupted = Thread.interrupted();
@@ -137,7 +155,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
      * <p>Docker's own OOMKilled flag is not enough: Docker learns of the kill through a separate
      * event, and on some hosts the container is reported as stopped before that event arrives,
      * so the flag is still false. The exit code fills the gap. A job that was not stopped by the
-     * timeout and still died of SIGKILL was killed by the kernel, because the job runs in its own
+     * timeout or a cancel and still died of SIGKILL was killed by the kernel, because the job runs in its own
      * process namespace and nothing else can signal it. The one exception is code that sends
      * SIGKILL to itself, which is then reported as out of memory too.
      */
@@ -146,19 +164,40 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     @Override
+    public boolean kill(UUID jobId) {
+        AtomicBoolean cancelled = running.get(jobId);
+        if (cancelled == null) {
+            return false;
+        }
+        // Set before the container is killed, so run() sees the flag when it sees the exit.
+        cancelled.set(true);
+        try {
+            for (Container container : containersOf(jobId)) {
+                kill(container.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not kill the container of job {}. It stops at its time limit.", jobId, e);
+        }
+        return true;
+    }
+
+    @Override
     public void cleanUp(UUID jobId) {
         try {
-            List<Container> leftovers = docker.listContainersCmd()
-                    .withShowAll(true)
-                    .withLabelFilter(Map.of(JOB_ID_LABEL, jobId.toString()))
-                    .exec();
-            for (Container container : leftovers) {
+            for (Container container : containersOf(jobId)) {
                 removeContainer(container.getId());
             }
         } catch (RuntimeException e) {
             log.warn("Could not look for leftover containers of job {}", jobId, e);
         }
         deleteJobDir(jobDir(jobId));
+    }
+
+    private List<Container> containersOf(UUID jobId) {
+        return docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(Map.of(JOB_ID_LABEL, jobId.toString()))
+                .exec();
     }
 
     private Path jobDir(UUID jobId) {

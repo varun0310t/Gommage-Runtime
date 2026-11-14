@@ -3,10 +3,12 @@ package io.gommage.api.job;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.github.dockerjava.api.DockerClient;
 import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
+import io.gommage.sandbox.DockerSandboxRunner;
 import java.io.UnsupportedEncodingException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -56,6 +58,9 @@ class JobApiTests {
 
     @Autowired
     private ObjectMapper json;
+
+    @Autowired
+    private DockerClient docker;
 
     @DynamicPropertySource
     static void sandboxSettings(DynamicPropertyRegistry registry) {
@@ -261,6 +266,78 @@ class JobApiTests {
         }
     }
 
+    // ---- cancelling ------------------------------------------------------------------------
+
+    @Test
+    void cancellingARunningJobStopsItAtOnce() throws Exception {
+        String id = idOf(submit(slowJob()));
+        await().atMost(PATIENCE).until(() -> statusOf(id).equals("RUNNING"));
+
+        MvcTestResult cancelled = cancel(id);
+
+        assertThat(cancelled).hasStatus(HttpStatus.ACCEPTED);
+        assertThat(cancelled).bodyJson().extractingPath("$.id").isEqualTo(id);
+        assertThat(cancelled).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+        MvcTestResult job = get(id);
+        assertThat(job).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+        assertThat(job).bodyJson().extractingPath("$.finishedAt").isNotNull();
+        assertThat(job).bodyJson().extractingPath("$.failureReason").isNull();
+        // The container is gone long before the 50 seconds are up, and its end does not
+        // overwrite the CANCELLED status.
+        await().atMost(Duration.ofSeconds(10)).until(() -> jobContainers() == 0);
+        assertThat(statusOf(id)).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void cancellingAQueuedJobMeansItNeverRuns() throws Exception {
+        // Four slow jobs take all four threads, so the fifth has to wait in line.
+        List<String> slow = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            slow.add(idOf(submit(slowJob())));
+        }
+        for (String id : slow) {
+            await().atMost(PATIENCE).until(() -> statusOf(id).equals("RUNNING"));
+        }
+        String waiting = idOf(submit(python("print('should never run')")));
+        assertThat(statusOf(waiting)).isEqualTo("QUEUED");
+
+        assertThat(cancel(waiting)).hasStatus(HttpStatus.ACCEPTED);
+        for (String id : slow) {
+            assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
+        }
+
+        // With the threads free again the cancelled job would run now, if it were going to.
+        await().atMost(Duration.ofSeconds(10)).until(() -> jobContainers() == 0);
+        String proof = idOf(submit(python("print('threads are free')")));
+        assertThat(awaitFinal(proof)).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
+        MvcTestResult job = get(waiting);
+        assertThat(job).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+        assertThat(job).bodyJson().extractingPath("$.startedAt").isNull();
+        assertThat(job).bodyJson().extractingPath("$.stdout").isNull();
+    }
+
+    @Test
+    void cancellingAFinishedJobIsAConflict() throws Exception {
+        String id = idOf(submit(python("print('hello')")));
+        awaitFinal(id);
+
+        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
+        assertThat(statusOf(id)).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void cancellingTwiceIsAConflictTheSecondTime() throws Exception {
+        String id = idOf(submit(slowJob()));
+
+        assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
+        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void cancellingAnUnknownJobIs404() {
+        assertThat(cancel(UUID.randomUUID().toString())).hasStatus(HttpStatus.NOT_FOUND);
+    }
+
     // ---- recovery after a restart -----------------------------------------------------------
 
     @Test
@@ -352,8 +429,27 @@ class JobApiTests {
         return json.writeValueAsString(new SubmitJobRequest("python", code, null, null));
     }
 
+    /** A request body for a job that sleeps for 50 seconds, far longer than any test waits. */
+    private String slowJob() {
+        return json.writeValueAsString(new SubmitJobRequest(
+                "python", "import time\ntime.sleep(50)", null, new SubmitJobRequest.Limits(null, null, 60)));
+    }
+
     private MvcTestResult submit(String body) {
         return mvc.post().uri(JOBS).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
+    }
+
+    private MvcTestResult cancel(String id) {
+        return mvc.post().uri(JOBS + "/" + id + "/cancel").exchange();
+    }
+
+    /** How many job containers exist right now, running or stopped. */
+    private int jobContainers() {
+        return docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(List.of(DockerSandboxRunner.JOB_ID_LABEL))
+                .exec()
+                .size();
     }
 
     private MvcTestResult get(String id) {

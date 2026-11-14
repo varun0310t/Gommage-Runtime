@@ -2,7 +2,9 @@ package io.gommage.api.job;
 
 import io.gommage.common.job.JobStatus;
 import io.gommage.sandbox.SandboxProperties;
+import io.gommage.sandbox.SandboxRunner;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -18,15 +20,21 @@ public class JobService {
 
     private final JobRepository jobs;
     private final JobDispatcher dispatcher;
+    private final SandboxRunner sandbox;
     private final JobProperties properties;
     private final Set<String> languages;
 
     public JobService(
-            JobRepository jobs, JobDispatcher dispatcher, JobProperties properties, SandboxProperties sandbox) {
+            JobRepository jobs,
+            JobDispatcher dispatcher,
+            SandboxRunner sandbox,
+            JobProperties properties,
+            SandboxProperties sandboxProperties) {
         this.jobs = jobs;
         this.dispatcher = dispatcher;
+        this.sandbox = sandbox;
         this.properties = properties;
-        this.languages = new TreeSet<>(sandbox.languages().keySet());
+        this.languages = new TreeSet<>(sandboxProperties.languages().keySet());
     }
 
     /**
@@ -62,6 +70,22 @@ public class JobService {
 
         dispatcher.dispatch(job.getId());
         return job;
+    }
+
+    /**
+     * Cancels a job that is QUEUED or RUNNING. The status changes at once; if the job is running,
+     * its container is stopped right after.
+     *
+     * @throws JobNotFoundException if there is no such job
+     * @throws JobAlreadyFinishedException if the job already has a final status
+     */
+    public Job cancel(UUID id) {
+        get(id);
+        if (jobs.cancel(id, Instant.now()) == 0) {
+            throw new JobAlreadyFinishedException(id);
+        }
+        sandbox.kill(id);
+        return get(id);
     }
 
     @Transactional(readOnly = true)

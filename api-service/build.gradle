@@ -17,6 +17,8 @@ dependencies {
     // Tests start a throwaway PostgreSQL container, so they need a running Docker daemon.
     testImplementation libs.spring.boot.testcontainers
     testImplementation libs.testcontainers.postgresql
+    // To look for leftover job containers.
+    testImplementation libs.docker.java.core
 }
 
 // The API tests run real jobs, so they need the runtime images too.

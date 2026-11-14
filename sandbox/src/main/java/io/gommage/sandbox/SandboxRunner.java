@@ -19,6 +19,14 @@ public interface SandboxRunner {
     SandboxResult run(JobSpec spec) throws SandboxException;
 
     /**
+     * Stops a job that this runner is running right now. The {@link #run} call for that job then
+     * returns with the outcome CANCELLED.
+     *
+     * @return true if the job was running here, false if this runner knows nothing of it
+     */
+    boolean kill(UUID jobId);
+
+    /**
      * Removes whatever a job left behind, for a job whose run was cut short, for example because
      * the process running it was killed. Does nothing if there is nothing to remove.
      */

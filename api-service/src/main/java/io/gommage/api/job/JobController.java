@@ -38,6 +38,11 @@ public class JobController {
         return JobResponse.from(jobService.get(id));
     }
 
+    @PostMapping("/{id}/cancel")
+    public ResponseEntity<JobAcceptedResponse> cancel(@PathVariable UUID id) {
+        return ResponseEntity.accepted().body(JobAcceptedResponse.from(jobService.cancel(id)));
+    }
+
     @GetMapping
     public JobListResponse list(
             @RequestParam(required = false) JobStatus status,

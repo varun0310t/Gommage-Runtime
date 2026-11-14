@@ -55,6 +55,11 @@ public class JobExecution {
     }
 
     private void store(UUID jobId, SandboxResult result) {
+        if (result.outcome() == SandboxResult.Outcome.CANCELLED) {
+            // The cancel request already wrote the CANCELLED status. Nothing is left to store.
+            log.info("Job {} was cancelled and its container stopped", jobId);
+            return;
+        }
         JobStatus status;
         FailureReason failureReason = null;
         switch (result.outcome()) {

@@ -16,6 +16,8 @@ public record SandboxResult(
         /** The job was still running at its time limit and was killed. */
         TIMED_OUT,
         /** The job went over its memory limit and the kernel killed it. */
-        OOM_KILLED
+        OOM_KILLED,
+        /** The job was stopped by a call to {@link SandboxRunner#kill}. */
+        CANCELLED
     }
 }

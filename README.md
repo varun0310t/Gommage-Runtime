@@ -22,9 +22,11 @@ curl -X POST localhost:8080/api/v1/jobs -H 'Content-Type: application/json' \
 
 curl localhost:8080/api/v1/jobs/<job id>
 # {"status":"SUCCEEDED","exitCode":0,"stdout":"hello\n", ...}
+
+curl -X POST localhost:8080/api/v1/jobs/<job id>/cancel    # stops a queued or running job
 ```
 
-A job goes from `QUEUED` to `RUNNING` to one of `SUCCEEDED`, `FAILED` or `TIMED_OUT`. Each job runs in its own container with no network, a read-only filesystem, an unprivileged user, and limits on memory, CPU, processes and time. The container is removed when the job ends.
+A job goes from `QUEUED` to `RUNNING` to one of `SUCCEEDED`, `FAILED` or `TIMED_OUT`, or to `CANCELLED` if it is cancelled before it finishes. Each job runs in its own container with no network, a read-only filesystem, an unprivileged user, and limits on memory, CPU, processes and time. The container is removed when the job ends.
 
 ## Modules
 

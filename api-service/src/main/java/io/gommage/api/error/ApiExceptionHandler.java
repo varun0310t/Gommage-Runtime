@@ -1,6 +1,7 @@
 package io.gommage.api.error;
 
 import io.gommage.api.job.InvalidJobException;
+import io.gommage.api.job.JobAlreadyFinishedException;
 import io.gommage.api.job.JobNotFoundException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -26,6 +27,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(JobNotFoundException.class)
     ProblemDetail jobNotFound(JobNotFoundException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(JobAlreadyFinishedException.class)
+    ProblemDetail jobAlreadyFinished(JobAlreadyFinishedException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     @ExceptionHandler(InvalidJobException.class)
