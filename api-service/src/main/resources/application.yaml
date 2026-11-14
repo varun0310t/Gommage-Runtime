@@ -27,3 +27,9 @@ gommage:
       cpu-millis: 2000
       memory-mb: 1024
       timeout-sec: 60
+  sandbox:
+    # Each job's code is written to <jobs-dir>/<job id>/ and that folder is mounted into the
+    # job's container. Docker Desktop can only mount folders it shares with its virtual machine,
+    # which by default means the home directory, so the default is there. On a server running
+    # plain Docker, set GOMMAGE_JOBS_DIR to a dedicated path such as /var/sandbox/jobs.
+    jobs-dir: ${GOMMAGE_JOBS_DIR:${user.home}/.gommage/jobs}
