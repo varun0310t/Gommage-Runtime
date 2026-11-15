@@ -2,6 +2,7 @@ package io.gommage.api.job;
 
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
+import io.gommage.jobstore.Job;
 import java.time.Instant;
 import java.util.UUID;
 

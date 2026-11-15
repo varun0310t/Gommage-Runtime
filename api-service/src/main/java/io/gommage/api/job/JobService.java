@@ -1,13 +1,17 @@
 package io.gommage.api.job;
 
+import io.gommage.api.messaging.JobPublisher;
+import io.gommage.api.messaging.QueueUnavailableException;
 import io.gommage.common.job.JobStatus;
-import io.gommage.sandbox.SandboxProperties;
-import io.gommage.sandbox.SandboxRunner;
+import io.gommage.jobstore.Job;
+import io.gommage.jobstore.JobRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -18,29 +22,29 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class JobService {
 
+    private static final Logger log = LoggerFactory.getLogger(JobService.class);
+
     private final JobRepository jobs;
-    private final JobDispatcher dispatcher;
-    private final SandboxRunner sandbox;
+    private final JobPublisher publisher;
     private final JobProperties properties;
     private final Set<String> languages;
 
-    public JobService(
-            JobRepository jobs,
-            JobDispatcher dispatcher,
-            SandboxRunner sandbox,
-            JobProperties properties,
-            SandboxProperties sandboxProperties) {
+    public JobService(JobRepository jobs, JobPublisher publisher, JobProperties properties) {
         this.jobs = jobs;
-        this.dispatcher = dispatcher;
-        this.sandbox = sandbox;
+        this.publisher = publisher;
         this.properties = properties;
-        this.languages = new TreeSet<>(sandboxProperties.languages().keySet());
+        this.languages = new TreeSet<>(properties.languages());
     }
 
     /**
-     * Stores the job as QUEUED and hands it over to run in the background. Not one transaction
-     * around both steps on purpose: the row must be committed before a background thread looks
-     * for it.
+     * Stores the job as QUEUED, then hands its id to the workers through Kafka.
+     *
+     * <p>The two steps cannot be one transaction, because PostgreSQL and Kafka are separate
+     * systems. The row is committed first, so a worker that gets the message always finds the
+     * job. If the message cannot be sent, the row is removed again and the caller gets an error,
+     * so no job is left QUEUED with nobody coming for it.
+     *
+     * @throws QueueUnavailableException if the job could not be handed to the workers
      */
     public Job submit(SubmitJobRequest request) {
         if (!languages.contains(request.language())) {
@@ -68,13 +72,18 @@ public class JobService {
                 limit("memoryMb", asked.memoryMb(), defaults.memoryMb(), max.memoryMb()),
                 limit("timeoutSec", asked.timeoutSec(), defaults.timeoutSec(), max.timeoutSec())));
 
-        dispatcher.dispatch(job.getId());
+        try {
+            publisher.publishJob(job.getId());
+        } catch (QueueUnavailableException e) {
+            jobs.deleteById(job.getId());
+            throw e;
+        }
         return job;
     }
 
     /**
-     * Cancels a job that is QUEUED or RUNNING. The status changes at once; if the job is running,
-     * its container is stopped right after.
+     * Cancels a job that is QUEUED or RUNNING. The status changes at once. The workers are then
+     * told, so the one running the job stops its container.
      *
      * @throws JobNotFoundException if there is no such job
      * @throws JobAlreadyFinishedException if the job already has a final status
@@ -84,7 +93,13 @@ public class JobService {
         if (jobs.cancel(id, Instant.now()) == 0) {
             throw new JobAlreadyFinishedException(id);
         }
-        sandbox.kill(id);
+        try {
+            publisher.publishCancel(id);
+        } catch (QueueUnavailableException e) {
+            // The job is cancelled either way. Without the signal a running container is not
+            // stopped early: it runs to its time limit and its result is dropped.
+            log.warn("Job {} is cancelled, but the workers could not be told", id, e);
+        }
         return get(id);
     }
 

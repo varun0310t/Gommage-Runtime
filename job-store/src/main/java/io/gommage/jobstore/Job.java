@@ -1,4 +1,4 @@
-package io.gommage.api.job;
+package io.gommage.jobstore;
 
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
@@ -16,8 +16,8 @@ import java.util.UUID;
 /**
  * One row of the jobs table. A job is created as QUEUED; every change after that is made by an
  * update query in {@link JobRepository} that checks the current status, so this class has no
- * setters. The table also has columns the worker will use (worker_id, container_id, attempt,
- * heartbeat_at); they are mapped when that code exists.
+ * setters. The table also has container_id and heartbeat_at columns, which are mapped when the
+ * code that uses them exists.
  */
 @Entity
 @Table(name = "jobs")
@@ -70,6 +70,13 @@ public class Job {
     private Instant startedAt;
 
     private Instant finishedAt;
+
+    /** The worker that claimed the job. Null while the job is QUEUED. */
+    private String workerId;
+
+    /** How many times a worker has claimed the job. */
+    @Column(nullable = false)
+    private int attempt;
 
     protected Job() {
         // for JPA
@@ -157,5 +164,13 @@ public class Job {
 
     public Instant getFinishedAt() {
         return finishedAt;
+    }
+
+    public String getWorkerId() {
+        return workerId;
+    }
+
+    public int getAttempt() {
+        return attempt;
     }
 }

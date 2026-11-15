@@ -3,6 +3,7 @@ package io.gommage.api.error;
 import io.gommage.api.job.InvalidJobException;
 import io.gommage.api.job.JobAlreadyFinishedException;
 import io.gommage.api.job.JobNotFoundException;
+import io.gommage.api.messaging.QueueUnavailableException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -32,6 +33,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(JobAlreadyFinishedException.class)
     ProblemDetail jobAlreadyFinished(JobAlreadyFinishedException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    /** The cause names brokers and internals, so the client gets a plain message only. */
+    @ExceptionHandler(QueueUnavailableException.class)
+    ProblemDetail queueUnavailable(QueueUnavailableException ex) {
+        logger.error("The job queue is unavailable", ex);
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.SERVICE_UNAVAILABLE, "The job queue is unavailable. Try again shortly.");
     }
 
     @ExceptionHandler(InvalidJobException.class)

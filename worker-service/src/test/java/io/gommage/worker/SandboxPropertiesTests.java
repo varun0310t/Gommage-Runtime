@@ -1,4 +1,4 @@
-package io.gommage.api.sandbox;
+package io.gommage.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.StandardEnvironment;
 
-/** Loads application.yaml without starting the web server or the database. */
+/** Loads the worker's application.yaml without starting Kafka, the database or Docker. */
 class SandboxPropertiesTests {
 
     // The first initializer hides the machine's environment variables from these tests, so a

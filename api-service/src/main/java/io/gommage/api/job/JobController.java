@@ -1,6 +1,7 @@
 package io.gommage.api.job;
 
 import io.gommage.common.job.JobStatus;
+import io.gommage.jobstore.Job;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;

@@ -1,0 +1,29 @@
+package io.gommage.common.messaging;
+
+/** The Kafka topics the services talk over. Every message is keyed by job id. */
+public final class Topics {
+
+    /**
+     * Jobs waiting to run. The API writes a {@link JobMessage} for each accepted job; the workers
+     * read it as one consumer group, so each job goes to one worker.
+     */
+    public static final String JOBS = "sandbox.jobs";
+
+    /**
+     * How many jobs can be handed out at the same time, across all workers. A partition is read
+     * by one consumer thread, which runs one job at a time.
+     */
+    public static final int JOBS_PARTITIONS = 6;
+
+    /**
+     * Signals about jobs, such as cancel. The API writes a {@link JobControlMessage}; every
+     * worker reads every message, because the sender cannot know which worker has the job.
+     */
+    public static final String JOB_CONTROL = "sandbox.job-control";
+
+    /** The consumer group all workers share for {@link #JOBS}. */
+    public static final String WORKERS_GROUP = "sandbox-workers";
+
+    private Topics() {
+    }
+}

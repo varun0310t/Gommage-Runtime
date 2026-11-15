@@ -45,8 +45,8 @@ jobs:
           echo "$out"
           test "$out" = "hello from uid 65534"
 
-      # Compiles every module and runs the tests. The API tests start a PostgreSQL container
-      # through Testcontainers; the runner already has Docker.
+      # Compiles every module and runs the tests. The tests start PostgreSQL and Kafka containers
+      # through Testcontainers and run real jobs in containers; the runner already has Docker.
       - name: Build and test
         run: ./gradlew build --no-daemon
 

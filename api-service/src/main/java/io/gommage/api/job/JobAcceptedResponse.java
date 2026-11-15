@@ -1,6 +1,7 @@
 package io.gommage.api.job;
 
 import io.gommage.common.job.JobStatus;
+import io.gommage.jobstore.Job;
 import java.util.UUID;
 
 /** The body of a successful POST /api/v1/jobs and POST /api/v1/jobs/{id}/cancel. */

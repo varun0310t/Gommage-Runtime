@@ -1,42 +1,45 @@
 package io.gommage.api.job;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
-import com.github.dockerjava.api.DockerClient;
 import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
-import io.gommage.sandbox.DockerSandboxRunner;
+import io.gommage.common.messaging.Topics;
+import io.gommage.jobstore.Job;
+import io.gommage.jobstore.JobRepository;
 import java.io.UnsupportedEncodingException;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.kafka.autoconfigure.KafkaConnectionDetails;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Runs the whole API against a real PostgreSQL and real job containers: controller, validation,
- * JPA, the Flyway migration, background execution and the Docker sandbox. Needs a running Docker
- * daemon and the sandbox-python image, which the Gradle test task builds first.
+ * Runs the API against a real PostgreSQL and a real Kafka: controller, validation, JPA, the
+ * Flyway migrations and the messages it sends. There is no worker here, so no job ever runs;
+ * where a test needs a job that is running or finished, it writes that status to the database
+ * the way a worker would. Running jobs is covered by the worker's own tests.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -44,8 +47,7 @@ import tools.jackson.databind.ObjectMapper;
 class JobApiTests {
 
     private static final String JOBS = "/api/v1/jobs";
-    private static final Set<String> FINAL_STATUSES = Set.of("SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED");
-    private static final Duration PATIENCE = Duration.ofSeconds(30);
+    private static final String WORKER = "some-worker";
 
     @Autowired
     private MockMvcTester mvc;
@@ -54,41 +56,32 @@ class JobApiTests {
     private JobRepository jobs;
 
     @Autowired
-    private StaleJobRecovery recovery;
+    private JsonMapper json;
 
     @Autowired
-    private ObjectMapper json;
-
-    @Autowired
-    private DockerClient docker;
-
-    @DynamicPropertySource
-    static void sandboxSettings(DynamicPropertyRegistry registry) {
-        // Inside the project folder: Docker Desktop only mounts folders under the home directory.
-        registry.add("gommage.sandbox.jobs-dir", () -> Path.of("build", "test-jobs").toAbsolutePath().toString());
-        // A language whose image does not exist, to see what a broken sandbox does to a job.
-        registry.add("gommage.sandbox.languages.broken.image", () -> "gommage-no-such-image");
-        registry.add("gommage.sandbox.languages.broken.file", () -> "main.txt");
-        registry.add("gommage.sandbox.languages.broken.command", () -> "true");
-    }
+    private KafkaConnectionDetails kafka;
 
     @BeforeEach
-    void startWithNoJobs() {
-        await().atMost(PATIENCE).until(() -> jobs.findUnfinishedIds().isEmpty());
+    void deleteJobs() {
         jobs.deleteAll();
     }
 
     // ---- submitting -------------------------------------------------------------------------
 
     @Test
-    void submitAcceptsTheJobAsQueued() throws Exception {
+    void submitStoresTheJobAsQueuedAndPutsItsIdOnTheJobsTopic() throws Exception {
         MvcTestResult result = submit(python("print('hello')"));
 
         assertThat(result).hasStatus(HttpStatus.ACCEPTED);
         assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("QUEUED");
         String id = idOf(result);
         assertThat(result.getResponse().getHeader("Location")).isEqualTo(JOBS + "/" + id);
-        assertThat(jobs.findById(UUID.fromString(id))).isPresent();
+        assertThat(jobs.findById(UUID.fromString(id)).orElseThrow().getStatus()).isEqualTo(JobStatus.QUEUED);
+
+        // The message carries the id and nothing else: the code stays in PostgreSQL.
+        List<String> messages = messagesAbout(Topics.JOBS, id);
+        assertThat(messages).hasSize(1);
+        assertThat(json.readTree(messages.get(0))).isEqualTo(json.readTree("{\"jobId\": \"" + id + "\"}"));
     }
 
     @Test
@@ -103,6 +96,8 @@ class JobApiTests {
         assertThat(job.getCpuMillicores()).isEqualTo(500);
         assertThat(job.getMemoryMb()).isEqualTo(512);
         assertThat(job.getTimeoutSec()).isEqualTo(10);
+        assertThat(job.getAttempt()).isZero();
+        assertThat(job.getWorkerId()).isNull();
     }
 
     @Test
@@ -147,230 +142,45 @@ class JobApiTests {
         assertThat(result).bodyJson().extractingPath("$.errors.code").isNotNull();
     }
 
-    // ---- running ----------------------------------------------------------------------------
+    // ---- reading ----------------------------------------------------------------------------
 
     @Test
-    void aJobRunsInAContainerAndItsOutputComesBack() throws Exception {
+    void getShowsAQueuedJobWithNoResultYet() throws Exception {
         String id = idOf(submit(python("print('hello')")));
 
-        MvcTestResult result = awaitFinal(id);
+        MvcTestResult result = get(id);
 
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
-        assertThat(result).bodyJson().extractingPath("$.failureReason").isNull();
-        assertThat(result).bodyJson().extractingPath("$.exitCode").isEqualTo(0);
-        assertThat(result).bodyJson().extractingPath("$.stdout").isEqualTo("hello\n");
-        assertThat(result).bodyJson().extractingPath("$.stderr").isEqualTo("");
-        assertThat(result).bodyJson().extractingPath("$.outputTruncated").isEqualTo(false);
-        assertThat(result).bodyJson().extractingPath("$.durationMs").isNotNull();
-        Job job = jobs.findById(UUID.fromString(id)).orElseThrow();
-        assertThat(job.getCreatedAt()).isBeforeOrEqualTo(job.getStartedAt());
-        assertThat(job.getStartedAt()).isBeforeOrEqualTo(job.getFinishedAt());
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.id").isEqualTo(id);
+        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("QUEUED");
+        assertThat(result).bodyJson().extractingPath("$.createdAt").isNotNull();
+        assertThat(result).bodyJson().extractingPath("$.startedAt").isNull();
+        assertThat(result).bodyJson().extractingPath("$.finishedAt").isNull();
+        assertThat(result).bodyJson().extractingPath("$.exitCode").isNull();
+        assertThat(result).bodyJson().extractingPath("$.stdout").isNull();
     }
 
     @Test
-    void theStatusGoesFromQueuedToRunningToSucceeded() throws Exception {
-        MvcTestResult submitted = submit(python("import time\ntime.sleep(2)\nprint('done')"));
-        assertThat(submitted).bodyJson().extractingPath("$.status").isEqualTo("QUEUED");
-        String id = idOf(submitted);
+    void getShowsWhatAWorkerWroteAsTheJobRan() throws Exception {
+        String id = idOf(submit(python("print('hello')")));
 
-        // While the code sleeps, the job is visibly RUNNING: started, not finished, no result yet.
-        await().atMost(PATIENCE).until(() -> statusOf(id).equals("RUNNING"));
+        claim(id);
         MvcTestResult running = get(id);
+        assertThat(running).bodyJson().extractingPath("$.status").isEqualTo("RUNNING");
         assertThat(running).bodyJson().extractingPath("$.startedAt").isNotNull();
         assertThat(running).bodyJson().extractingPath("$.finishedAt").isNull();
-        assertThat(running).bodyJson().extractingPath("$.exitCode").isNull();
-        assertThat(running).bodyJson().extractingPath("$.stdout").isNull();
 
-        MvcTestResult finished = awaitFinal(id);
-        assertThat(finished).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
-        assertThat(finished).bodyJson().extractingPath("$.stdout").isEqualTo("done\n");
+        jobs.finish(uuid(id), WORKER, JobStatus.FAILED, FailureReason.NON_ZERO_EXIT, 3, "out\n", "err\n", true, 412L, Instant.now());
+        MvcTestResult finished = get(id);
+        assertThat(finished).bodyJson().extractingPath("$.status").isEqualTo("FAILED");
+        assertThat(finished).bodyJson().extractingPath("$.failureReason").isEqualTo("NON_ZERO_EXIT");
+        assertThat(finished).bodyJson().extractingPath("$.exitCode").isEqualTo(3);
+        assertThat(finished).bodyJson().extractingPath("$.stdout").isEqualTo("out\n");
+        assertThat(finished).bodyJson().extractingPath("$.stderr").isEqualTo("err\n");
+        assertThat(finished).bodyJson().extractingPath("$.outputTruncated").isEqualTo(true);
+        assertThat(finished).bodyJson().extractingPath("$.durationMs").isEqualTo(412);
         assertThat(finished).bodyJson().extractingPath("$.finishedAt").isNotNull();
     }
-
-    @Test
-    void theCodeCanReadTheStdinOfTheRequest() throws Exception {
-        String id = idOf(submit("""
-                {"language": "python", "code": "print(input().upper())", "stdin": "hello"}"""));
-
-        assertThat(awaitFinal(id)).bodyJson().extractingPath("$.stdout").isEqualTo("HELLO\n");
-    }
-
-    @Test
-    void codeThatExitsWithAnErrorFailsTheJob() throws Exception {
-        String id = idOf(submit(python("import sys\nprint('oops', file=sys.stderr)\nsys.exit(3)")));
-
-        MvcTestResult result = awaitFinal(id);
-
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("FAILED");
-        assertThat(result).bodyJson().extractingPath("$.failureReason").isEqualTo("NON_ZERO_EXIT");
-        assertThat(result).bodyJson().extractingPath("$.exitCode").isEqualTo(3);
-        assertThat(result).bodyJson().extractingPath("$.stderr").isEqualTo("oops\n");
-    }
-
-    @Test
-    void codeThatRunsPastItsTimeLimitTimesOut() throws Exception {
-        String id = idOf(submit("""
-                {"language": "python", "code": "print('started')\\nwhile True: pass", "limits": {"timeoutSec": 1}}"""));
-
-        MvcTestResult result = awaitFinal(id);
-
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("TIMED_OUT");
-        assertThat(result).bodyJson().extractingPath("$.failureReason").isNull();
-        assertThat(result).bodyJson().extractingPath("$.stdout").isEqualTo("started\n");
-    }
-
-    @Test
-    void codeThatUsesTooMuchMemoryFailsAsOomKilled() throws Exception {
-        String id = idOf(submit("""
-                {"language": "python", "code": "x = b'x' * (200 * 1024 * 1024)", "limits": {"memoryMb": 32}}"""));
-
-        MvcTestResult result = awaitFinal(id);
-
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("FAILED");
-        assertThat(result).bodyJson().extractingPath("$.failureReason").isEqualTo("OOM_KILLED");
-    }
-
-    @Test
-    void outputWithANulCharacterIsStillStored() throws Exception {
-        String id = idOf(submit(python("print('a' + chr(0) + 'b')")));
-
-        MvcTestResult result = awaitFinal(id);
-
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
-        assertThat(result).bodyJson().extractingPath("$.stdout").isEqualTo("a\uFFFDb\n");
-    }
-
-    @Test
-    void aBrokenSandboxFailsTheJobWithoutLeakingDetails() throws Exception {
-        String id = idOf(submit("{\"language\": \"broken\", \"code\": \"anything\"}"));
-
-        MvcTestResult result = awaitFinal(id);
-
-        assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("FAILED");
-        assertThat(result).bodyJson().extractingPath("$.failureReason").isEqualTo("SANDBOX_ERROR");
-        assertThat(result).bodyJson().extractingPath("$.stdout").isNull();
-        assertThat(result).bodyJson().extractingPath("$.stderr").isNull();
-    }
-
-    @Test
-    void moreJobsThanThreadsAllFinishWithTheirOwnOutput() throws Exception {
-        List<String> ids = new ArrayList<>();
-        for (int i = 0; i < 10; i++) {
-            ids.add(idOf(submit(python("print(" + i + ")"))));
-        }
-
-        for (int i = 0; i < ids.size(); i++) {
-            MvcTestResult result = awaitFinal(ids.get(i));
-            assertThat(result).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
-            assertThat(result).bodyJson().extractingPath("$.stdout").isEqualTo(i + "\n");
-        }
-    }
-
-    // ---- cancelling ------------------------------------------------------------------------
-
-    @Test
-    void cancellingARunningJobStopsItAtOnce() throws Exception {
-        String id = idOf(submit(slowJob()));
-        await().atMost(PATIENCE).until(() -> statusOf(id).equals("RUNNING"));
-
-        MvcTestResult cancelled = cancel(id);
-
-        assertThat(cancelled).hasStatus(HttpStatus.ACCEPTED);
-        assertThat(cancelled).bodyJson().extractingPath("$.id").isEqualTo(id);
-        assertThat(cancelled).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
-        MvcTestResult job = get(id);
-        assertThat(job).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
-        assertThat(job).bodyJson().extractingPath("$.finishedAt").isNotNull();
-        assertThat(job).bodyJson().extractingPath("$.failureReason").isNull();
-        // The container is gone long before the 50 seconds are up, and its end does not
-        // overwrite the CANCELLED status.
-        await().atMost(Duration.ofSeconds(10)).until(() -> jobContainers() == 0);
-        assertThat(statusOf(id)).isEqualTo("CANCELLED");
-    }
-
-    @Test
-    void cancellingAQueuedJobMeansItNeverRuns() throws Exception {
-        // Four slow jobs take all four threads, so the fifth has to wait in line.
-        List<String> slow = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            slow.add(idOf(submit(slowJob())));
-        }
-        for (String id : slow) {
-            await().atMost(PATIENCE).until(() -> statusOf(id).equals("RUNNING"));
-        }
-        String waiting = idOf(submit(python("print('should never run')")));
-        assertThat(statusOf(waiting)).isEqualTo("QUEUED");
-
-        assertThat(cancel(waiting)).hasStatus(HttpStatus.ACCEPTED);
-        for (String id : slow) {
-            assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
-        }
-
-        // With the threads free again the cancelled job would run now, if it were going to.
-        await().atMost(Duration.ofSeconds(10)).until(() -> jobContainers() == 0);
-        String proof = idOf(submit(python("print('threads are free')")));
-        assertThat(awaitFinal(proof)).bodyJson().extractingPath("$.status").isEqualTo("SUCCEEDED");
-        MvcTestResult job = get(waiting);
-        assertThat(job).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
-        assertThat(job).bodyJson().extractingPath("$.startedAt").isNull();
-        assertThat(job).bodyJson().extractingPath("$.stdout").isNull();
-    }
-
-    @Test
-    void cancellingAFinishedJobIsAConflict() throws Exception {
-        String id = idOf(submit(python("print('hello')")));
-        awaitFinal(id);
-
-        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
-        assertThat(statusOf(id)).isEqualTo("SUCCEEDED");
-    }
-
-    @Test
-    void cancellingTwiceIsAConflictTheSecondTime() throws Exception {
-        String id = idOf(submit(slowJob()));
-
-        assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
-        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
-    }
-
-    @Test
-    void cancellingAnUnknownJobIs404() {
-        assertThat(cancel(UUID.randomUUID().toString())).hasStatus(HttpStatus.NOT_FOUND);
-    }
-
-    // ---- recovery after a restart -----------------------------------------------------------
-
-    @Test
-    void jobsLeftUnfinishedByAPreviousRunAreFailedAsWorkerLost() {
-        // Saved straight to the database, so nothing is going to run them: the state a stopped
-        // application leaves behind.
-        Job queued = jobs.save(new Job("python", "print(1)", null, 500, 256, 10));
-        Job running = jobs.save(new Job("python", "print(2)", null, 500, 256, 10));
-        jobs.claim(running.getId(), Instant.now());
-
-        assertThat(recovery.failStaleJobs()).isEqualTo(2);
-
-        for (Job stale : List.of(queued, running)) {
-            Job job = jobs.findById(stale.getId()).orElseThrow();
-            assertThat(job.getStatus()).isEqualTo(JobStatus.FAILED);
-            assertThat(job.getFailureReason()).isEqualTo(FailureReason.WORKER_LOST);
-            assertThat(job.getFinishedAt()).isNotNull();
-        }
-    }
-
-    @Test
-    void aFinalStatusIsNeverOverwritten() throws Exception {
-        UUID id = UUID.fromString(idOf(submit(python("print('hello')"))));
-        awaitFinal(id.toString());
-
-        assertThat(jobs.claim(id, Instant.now())).isZero();
-        assertThat(jobs.failAsLost(id, Instant.now())).isZero();
-        assertThat(jobs.finish(id, JobStatus.FAILED, FailureReason.SANDBOX_ERROR, 1, "", "", false, 0L, Instant.now()))
-                .isZero();
-        assertThat(jobs.findById(id).orElseThrow().getStatus()).isEqualTo(JobStatus.SUCCEEDED);
-    }
-
-    // ---- reading ----------------------------------------------------------------------------
 
     @Test
     void getReturns404ForAnUnknownJob() {
@@ -400,26 +210,84 @@ class JobApiTests {
 
     @Test
     void listFiltersByStatus() throws Exception {
+        String queued = idOf(submit(python("print('waiting')")));
         String succeeded = idOf(submit(python("print('ok')")));
-        String failed = idOf(submit(python("raise SystemExit(1)")));
-        awaitFinal(succeeded);
-        awaitFinal(failed);
+        succeed(succeeded);
 
         assertThat(mvc.get().uri(JOBS + "?status=SUCCEEDED"))
                 .bodyJson().extractingPath("$.jobs[*].id").asArray().containsExactly(succeeded);
-        assertThat(mvc.get().uri(JOBS + "?status=FAILED"))
-                .bodyJson().extractingPath("$.jobs[*].id").asArray().containsExactly(failed);
         assertThat(mvc.get().uri(JOBS + "?status=QUEUED"))
+                .bodyJson().extractingPath("$.jobs[*].id").asArray().containsExactly(queued);
+        assertThat(mvc.get().uri(JOBS + "?status=FAILED"))
                 .bodyJson().extractingPath("$.jobs").asArray().isEmpty();
         // An empty status means no filter, as in /api/v1/jobs?status=&page=0
         assertThat(mvc.get().uri(JOBS + "?status=&page=0"))
-                .bodyJson().extractingPath("$.jobs[*].id").asArray().containsExactlyInAnyOrder(succeeded, failed);
+                .bodyJson().extractingPath("$.jobs[*].id").asArray().containsExactlyInAnyOrder(queued, succeeded);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"?status=BOGUS", "?page=-1", "?size=0", "?size=101"})
     void listRejectsInvalidParameters(String query) {
         assertThat(mvc.get().uri(JOBS + query)).hasStatus(HttpStatus.BAD_REQUEST);
+    }
+
+    // ---- cancelling -------------------------------------------------------------------------
+
+    @Test
+    void cancellingAQueuedJobMarksItCancelledAndTellsTheWorkers() throws Exception {
+        String id = idOf(submit(python("print('hello')")));
+
+        MvcTestResult cancelled = cancel(id);
+
+        assertThat(cancelled).hasStatus(HttpStatus.ACCEPTED);
+        assertThat(cancelled).bodyJson().extractingPath("$.id").isEqualTo(id);
+        assertThat(cancelled).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+        MvcTestResult job = get(id);
+        assertThat(job).bodyJson().extractingPath("$.status").isEqualTo("CANCELLED");
+        assertThat(job).bodyJson().extractingPath("$.finishedAt").isNotNull();
+        assertThat(job).bodyJson().extractingPath("$.startedAt").isNull();
+
+        List<String> signals = messagesAbout(Topics.JOB_CONTROL, id);
+        assertThat(signals).hasSize(1);
+        assertThat(json.readTree(signals.get(0)))
+                .isEqualTo(json.readTree("{\"jobId\": \"" + id + "\", \"action\": \"CANCEL\"}"));
+    }
+
+    @Test
+    void cancellingARunningJobMarksItCancelledAndTellsTheWorkers() throws Exception {
+        String id = idOf(submit(python("import time\ntime.sleep(50)")));
+        claim(id);
+
+        assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
+
+        assertThat(statusOf(id)).isEqualTo("CANCELLED");
+        assertThat(messagesAbout(Topics.JOB_CONTROL, id)).hasSize(1);
+        // A worker that finishes the job after the cancel cannot overwrite it.
+        assertThat(jobs.finish(uuid(id), WORKER, JobStatus.SUCCEEDED, null, 0, "late\n", "", false, 5L, Instant.now()))
+                .isZero();
+        assertThat(statusOf(id)).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void cancellingAFinishedJobIsAConflict() throws Exception {
+        String id = idOf(submit(python("print('hello')")));
+        succeed(id);
+
+        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
+        assertThat(statusOf(id)).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void cancellingTwiceIsAConflictTheSecondTime() throws Exception {
+        String id = idOf(submit(python("print('hello')")));
+
+        assertThat(cancel(id)).hasStatus(HttpStatus.ACCEPTED);
+        assertThat(cancel(id)).hasStatus(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void cancellingAnUnknownJobIs404() {
+        assertThat(cancel(UUID.randomUUID().toString())).hasStatus(HttpStatus.NOT_FOUND);
     }
 
     // ---- helpers ----------------------------------------------------------------------------
@@ -429,46 +297,68 @@ class JobApiTests {
         return json.writeValueAsString(new SubmitJobRequest("python", code, null, null));
     }
 
-    /** A request body for a job that sleeps for 50 seconds, far longer than any test waits. */
-    private String slowJob() {
-        return json.writeValueAsString(new SubmitJobRequest(
-                "python", "import time\ntime.sleep(50)", null, new SubmitJobRequest.Limits(null, null, 60)));
-    }
-
     private MvcTestResult submit(String body) {
         return mvc.post().uri(JOBS).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
-    }
-
-    private MvcTestResult cancel(String id) {
-        return mvc.post().uri(JOBS + "/" + id + "/cancel").exchange();
-    }
-
-    /** How many job containers exist right now, running or stopped. */
-    private int jobContainers() {
-        return docker.listContainersCmd()
-                .withShowAll(true)
-                .withLabelFilter(List.of(DockerSandboxRunner.JOB_ID_LABEL))
-                .exec()
-                .size();
     }
 
     private MvcTestResult get(String id) {
         return mvc.get().uri(JOBS + "/" + id).exchange();
     }
 
+    private MvcTestResult cancel(String id) {
+        return mvc.post().uri(JOBS + "/" + id + "/cancel").exchange();
+    }
+
     private String statusOf(String id) throws UnsupportedEncodingException {
         return JsonPath.read(get(id).getResponse().getContentAsString(), "$.status");
     }
 
-    /** Polls the job, as a client would, until its status is final. */
-    private MvcTestResult awaitFinal(String id) {
-        await().atMost(PATIENCE).pollInterval(Duration.ofMillis(100)).until(() -> FINAL_STATUSES.contains(statusOf(id)));
-        MvcTestResult result = get(id);
-        assertThat(result).hasStatusOk();
-        return result;
+    /** Does what a worker does when it takes a job. */
+    private void claim(String id) {
+        assertThat(jobs.claim(uuid(id), WORKER, Instant.now())).isEqualTo(1);
+    }
+
+    /** Does what a worker does for a job that ran and printed hello. */
+    private void succeed(String id) {
+        claim(id);
+        assertThat(jobs.finish(uuid(id), WORKER, JobStatus.SUCCEEDED, null, 0, "hello\n", "", false, 12L, Instant.now()))
+                .isEqualTo(1);
+    }
+
+    private static UUID uuid(String id) {
+        return UUID.fromString(id);
     }
 
     private static String idOf(MvcTestResult result) throws UnsupportedEncodingException {
         return JsonPath.read(result.getResponse().getContentAsString(), "$.id");
+    }
+
+    /**
+     * Reads the topic from the start and returns the values of the messages keyed by the job id.
+     * The API waits for the broker to store a message before it answers, so by the time a test
+     * calls this, the message is there to be read.
+     */
+    private List<String> messagesAbout(String topic, String jobId) {
+        Map<String, Object> settings = Map.of(
+                "bootstrap.servers", String.join(",", kafka.getBootstrapServers()),
+                "key.deserializer", StringDeserializer.class,
+                "value.deserializer", StringDeserializer.class);
+        List<String> values = new ArrayList<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(settings)) {
+            List<TopicPartition> partitions = consumer.partitionsFor(topic).stream()
+                    .map(info -> new TopicPartition(topic, info.partition()))
+                    .toList();
+            Map<TopicPartition, Long> ends = consumer.endOffsets(partitions);
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            while (partitions.stream().anyMatch(partition -> consumer.position(partition) < ends.get(partition))) {
+                for (ConsumerRecord<String, String> message : consumer.poll(Duration.ofMillis(200))) {
+                    if (jobId.equals(message.key())) {
+                        values.add(message.value());
+                    }
+                }
+            }
+        }
+        return values;
     }
 }

@@ -4,24 +4,15 @@ plugins {
 
 dependencies {
     implementation project(':common')
-    implementation project(':sandbox')
+    implementation project(':job-store')
     implementation libs.spring.boot.starter.webmvc
     implementation libs.spring.boot.starter.validation
-    implementation libs.spring.boot.starter.data.jpa
-    implementation libs.spring.boot.starter.flyway
-    implementation libs.flyway.postgresql
-    runtimeOnly libs.postgresql
+    implementation libs.spring.boot.starter.kafka
 
     testImplementation libs.spring.boot.starter.test
     testImplementation libs.spring.boot.starter.webmvc.test
-    // Tests start a throwaway PostgreSQL container, so they need a running Docker daemon.
+    // Tests start throwaway PostgreSQL and Kafka containers, so they need a running Docker daemon.
     testImplementation libs.spring.boot.testcontainers
     testImplementation libs.testcontainers.postgresql
-    // To look for leftover job containers.
-    testImplementation libs.docker.java.core
-}
-
-// The API tests run real jobs, so they need the runtime images too.
-tasks.named('test') {
-    dependsOn ':sandbox:sandboxImages'
+    testImplementation libs.testcontainers.kafka
 }
