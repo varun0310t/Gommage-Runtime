@@ -1,6 +1,7 @@
 package io.gommage.api.job;
 
 import io.gommage.common.job.JobStatus;
+import io.gommage.jobstore.Job;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -36,6 +37,11 @@ public class JobController {
     @GetMapping("/{id}")
     public JobResponse get(@PathVariable UUID id) {
         return JobResponse.from(jobService.get(id));
+    }
+
+    @PostMapping("/{id}/cancel")
+    public ResponseEntity<JobAcceptedResponse> cancel(@PathVariable UUID id) {
+        return ResponseEntity.accepted().body(JobAcceptedResponse.from(jobService.cancel(id)));
     }
 
     @GetMapping

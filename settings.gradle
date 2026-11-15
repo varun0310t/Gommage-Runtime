@@ -7,4 +7,4 @@ dependencyResolutionManagement {
     }
 }
 
-include 'common', 'api-service', 'worker-service'
+include 'common', 'job-store', 'sandbox', 'api-service', 'worker-service'

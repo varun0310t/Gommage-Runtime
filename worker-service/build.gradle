@@ -4,7 +4,23 @@ plugins {
 
 dependencies {
     implementation project(':common')
+    implementation project(':job-store')
+    implementation project(':sandbox')
     implementation libs.spring.boot.starter
+    implementation libs.spring.boot.starter.kafka
+    implementation libs.spring.boot.starter.jackson
 
     testImplementation libs.spring.boot.starter.test
+    // Tests start throwaway PostgreSQL and Kafka containers and run real jobs, so they need a
+    // running Docker daemon.
+    testImplementation libs.spring.boot.testcontainers
+    testImplementation libs.testcontainers.postgresql
+    testImplementation libs.testcontainers.kafka
+    // To look for leftover job containers.
+    testImplementation libs.docker.java.core
+}
+
+// The tests run real jobs, so they need the runtime images.
+tasks.named('test') {
+    dependsOn ':sandbox:sandboxImages'
 }

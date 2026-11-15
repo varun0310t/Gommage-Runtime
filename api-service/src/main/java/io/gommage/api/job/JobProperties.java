@@ -7,6 +7,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("gommage.jobs")
 public record JobProperties(Set<String> languages, int maxCodeBytes, Limits defaultLimits, Limits maxLimits) {
 
-    public record Limits(int cpuMillis, int memoryMb, int timeoutSec) {
+    public record Limits(int cpuMillicores, int memoryMb, int timeoutSec) {
     }
 }

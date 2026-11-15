@@ -1,4 +1,4 @@
-# Local development infrastructure. Kafka and Grafana are added here when they are needed.
+# Local development infrastructure. Grafana is added here when it is needed.
 services:
   postgres:
     image: postgres:18
@@ -15,6 +15,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # A single Kafka broker in KRaft mode (no ZooKeeper). With no settings the image starts as a
+  # one-node cluster that clients on this machine reach at localhost:9092. Its data lives in the
+  # container, so "docker compose down" empties the queue.
+  kafka:
+    image: apache/kafka-native:4.2.1
+    ports:
+      - "127.0.0.1:9092:9092"
 
 volumes:
   postgres-data:

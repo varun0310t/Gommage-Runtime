@@ -11,19 +11,32 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+  kafka:
+    bootstrap-servers: ${GOMMAGE_KAFKA_SERVERS:localhost:9092}
+    producer:
+      # A job counts as handed over only once the broker has stored its message.
+      acks: all
+      properties:
+        # Give up after a few seconds when Kafka is down, so a submit answers 503 instead of
+        # hanging for a minute.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 8000
 
 server:
   port: 8080
 
 gommage:
   jobs:
+    # The languages this API accepts. A worker needs a matching entry under
+    # gommage.sandbox.languages to run them.
     languages: [python]
     max-code-bytes: 65536
     default-limits:
-      cpu-millis: 500
+      cpu-millicores: 500
       memory-mb: 256
       timeout-sec: 10
     max-limits:
-      cpu-millis: 2000
+      cpu-millicores: 2000
       memory-mb: 1024
       timeout-sec: 60

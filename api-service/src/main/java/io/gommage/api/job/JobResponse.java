@@ -1,13 +1,19 @@
 package io.gommage.api.job;
 
+import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
+import io.gommage.jobstore.Job;
 import java.time.Instant;
 import java.util.UUID;
 
-/** The body of GET /api/v1/jobs/{id}: the job's status and, once it has finished, its result. */
+/**
+ * The body of GET /api/v1/jobs/{id}: the job's status and, once it has finished, its result.
+ * failureReason is set only when the status is FAILED.
+ */
 public record JobResponse(
         UUID id,
         JobStatus status,
+        FailureReason failureReason,
         Integer exitCode,
         String stdout,
         String stderr,
@@ -22,6 +28,7 @@ public record JobResponse(
         return new JobResponse(
                 job.getId(),
                 job.getStatus(),
+                job.getFailureReason(),
                 job.getExitCode(),
                 job.getStdout(),
                 job.getStderr(),

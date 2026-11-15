@@ -1,3 +1,42 @@
 spring:
   application:
     name: worker-service
+  datasource:
+    # Defaults match docker-compose.yml. Override with environment variables elsewhere.
+    url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
+    username: ${GOMMAGE_DB_USER:gommage}
+    password: ${GOMMAGE_DB_PASSWORD:gommage}
+  jpa:
+    # Flyway owns the schema. Hibernate only checks that the entities match it.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  kafka:
+    bootstrap-servers: ${GOMMAGE_KAFKA_SERVERS:localhost:9092}
+    listener:
+      # A message is marked as done only after its listener method has returned. For a job that
+      # is after the job reached a final status, so a worker that dies mid-job gets the message
+      # again when it is back.
+      ack-mode: record
+
+gommage:
+  worker:
+    # Names this worker in the jobs it claims. Must be different for every worker and stay the
+    # same when a worker restarts. Empty means the host name.
+    id: ${GOMMAGE_WORKER_ID:}
+    # How many jobs this worker runs at the same time.
+    concurrency: 4
+  sandbox:
+    # Each job's code is written to <jobs-dir>/<job id>/ and that folder is mounted into the
+    # job's container. Docker Desktop can only mount folders it shares with its virtual machine,
+    # which by default means the home directory, so the default is there. On a server running
+    # plain Docker, set GOMMAGE_JOBS_DIR to a dedicated path such as /var/sandbox/jobs.
+    jobs-dir: ${GOMMAGE_JOBS_DIR:${user.home}/.gommage/jobs}
+    # The languages a job can be written in. For each: the image to run, the file name the code is
+    # saved under, and the command. The job folder is mounted at /job; it holds the code file and
+    # a file named stdin, which is empty when the job sent no stdin.
+    languages:
+      python:
+        image: sandbox-python
+        file: main.py
+        command: [sh, -c, "exec python /job/main.py < /job/stdin"]
