@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.dockerjava.api.DockerClient;
 import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -268,6 +270,78 @@ class DockerSandboxRunnerTests {
     @Test
     void cleanUpOfAJobWithNothingLeftDoesNothing() {
         runner.cleanUp(UUID.randomUUID());
+    }
+
+    // ---- live output ---------------------------------------------------------------------------
+
+    @Test
+    void theListenerGetsOutputWhileTheJobIsStillRunning() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
+            try {
+                return runner.run(spec("import time\nprint('first')\ntime.sleep(3)\nprint('second')", null, 256, 10), listener);
+            } catch (SandboxException e) {
+                throw new CompletionException(e);
+            }
+        });
+
+        listener.firstPiece.get(10, TimeUnit.SECONDS);
+        assertThat(job).as("the job when its first output arrived").isNotDone();
+        assertThat(listener.text(StdStream.STDOUT)).isEqualTo("first\n");
+
+        SandboxResult result = job.get(15, TimeUnit.SECONDS);
+        assertThat(result.stdout()).isEqualTo("first\nsecond\n");
+        assertThat(listener.text(StdStream.STDOUT)).isEqualTo(result.stdout());
+    }
+
+    @Test
+    void theListenerIsToldWhichStreamAPieceCameFrom() throws Exception {
+        RecordingListener listener = new RecordingListener();
+
+        runner.run(spec("import sys\nprint('to stdout')\nprint('to stderr', file=sys.stderr)", null, 256, 10), listener);
+
+        assertThat(listener.text(StdStream.STDOUT)).isEqualTo("to stdout\n");
+        assertThat(listener.text(StdStream.STDERR)).isEqualTo("to stderr\n");
+    }
+
+    @Test
+    void theListenerGetsNothingPastTheOutputLimit() throws Exception {
+        RecordingListener listener = new RecordingListener();
+
+        SandboxResult result = runner.run(
+                spec("line = 'x' * 1023\nfor _ in range(3000):\n    print(line)", null, 256, 10), listener);
+
+        assertThat(result.outputTruncated()).isTrue();
+        assertThat(listener.text(StdStream.STDOUT)).hasSize(1024 * 1024).isEqualTo(result.stdout());
+    }
+
+    @Test
+    void aListenerThatFailsDoesNotFailTheJob() throws Exception {
+        SandboxResult result = runner.run(spec("print('hello')", null, 256, 10), (stream, data) -> {
+            throw new IllegalStateException("listener is broken");
+        });
+
+        assertThat(result.outcome()).isEqualTo(Outcome.EXITED);
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("hello\n");
+    }
+
+    /** Keeps what it is given, per stream, and reports when the first piece has arrived. */
+    private static final class RecordingListener implements OutputListener {
+
+        final CompletableFuture<Void> firstPiece = new CompletableFuture<>();
+        private final Map<StdStream, ByteArrayOutputStream> pieces = Map.of(
+                StdStream.STDOUT, new ByteArrayOutputStream(), StdStream.STDERR, new ByteArrayOutputStream());
+
+        @Override
+        public synchronized void onOutput(StdStream stream, byte[] data) {
+            pieces.get(stream).writeBytes(data);
+            firstPiece.complete(null);
+        }
+
+        synchronized String text(StdStream stream) {
+            return pieces.get(stream).toString(StandardCharsets.UTF_8);
+        }
     }
 
     private static int containersOf(UUID jobId) {

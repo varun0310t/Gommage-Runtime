@@ -69,7 +69,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     @Override
-    public SandboxResult run(JobSpec spec) throws SandboxException {
+    public SandboxResult run(JobSpec spec, OutputListener listener) throws SandboxException {
         Language language = properties.languages().get(spec.language());
         if (language == null) {
             throw new SandboxException("No runtime is configured for language '" + spec.language() + "'");
@@ -90,7 +90,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
             long startedAt = System.nanoTime();
             docker.startContainerCmd(containerId).exec();
             boolean timedOut;
-            try (OutputCollector output = new OutputCollector(properties.outputLimitBytes());
+            try (OutputCollector output = new OutputCollector(properties.outputLimitBytes(), listener);
                     WaitContainerResultCallback exit = new WaitContainerResultCallback()) {
                 docker.logContainerCmd(containerId)
                         .withStdOut(true)
