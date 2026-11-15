@@ -8,6 +8,7 @@ import io.gommage.sandbox.JobSpec;
 import io.gommage.sandbox.SandboxException;
 import io.gommage.sandbox.SandboxResult;
 import io.gommage.sandbox.SandboxRunner;
+import io.gommage.worker.OutputPublisher.JobOutput;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
@@ -18,7 +19,10 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.stereotype.Component;
 
-/** Takes one job from QUEUED to a final status: claims it, runs it in the sandbox, stores the result. */
+/**
+ * Takes one job from QUEUED to a final status: claims it, runs it in the sandbox, stores the
+ * result. While the job runs, its output is also sent on for anyone watching it live.
+ */
 @Component
 public class JobExecution implements ApplicationListener<ContextClosedEvent> {
 
@@ -26,6 +30,7 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
 
     private final JobRepository jobs;
     private final SandboxRunner sandbox;
+    private final OutputPublisher outputs;
     private final String workerId;
 
     /** The jobs this worker is running right now. */
@@ -33,9 +38,11 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
 
     private volatile boolean shuttingDown;
 
-    public JobExecution(JobRepository jobs, SandboxRunner sandbox, WorkerProperties properties) {
+    public JobExecution(
+            JobRepository jobs, SandboxRunner sandbox, OutputPublisher outputs, WorkerProperties properties) {
         this.jobs = jobs;
         this.sandbox = sandbox;
+        this.outputs = outputs;
         this.workerId = properties.id();
     }
 
@@ -57,16 +64,21 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
         }
         running.add(jobId);
         log.info("Job {} is RUNNING", jobId);
+        JobOutput output = outputs.open(jobId);
         try {
             Job job = jobs.findById(jobId).orElseThrow();
-            SandboxResult result = sandbox.run(new JobSpec(
-                    jobId,
-                    job.getLanguage(),
-                    job.getCode(),
-                    job.getStdin(),
-                    job.getCpuMillicores(),
-                    job.getMemoryMb(),
-                    job.getTimeoutSec()));
+            SandboxResult result = sandbox.run(
+                    new JobSpec(
+                            jobId,
+                            job.getLanguage(),
+                            job.getCode(),
+                            job.getStdin(),
+                            job.getCpuMillicores(),
+                            job.getMemoryMb(),
+                            job.getTimeoutSec()),
+                    output);
+            // Sends the last of the output, before the end of the job is announced.
+            output.close();
             store(jobId, result);
         } catch (SandboxException | RuntimeException e) {
             // An interrupted thread cannot use the database either, so the flag is set aside for
@@ -75,12 +87,14 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
             FailureReason reason =
                     interrupted || shuttingDown ? FailureReason.WORKER_LOST : FailureReason.SANDBOX_ERROR;
             log.error("Job {} could not be run: {}", jobId, reason, e);
+            output.close();
             // The cause can name host paths and Docker internals, so it goes to the log only.
             fail(jobId, reason);
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
         } finally {
+            output.close();
             running.remove(jobId);
         }
     }
@@ -106,7 +120,8 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
                 if (shuttingDown) {
                     fail(jobId, FailureReason.WORKER_LOST);
                 } else {
-                    // The cancel request already wrote the CANCELLED status. Nothing is left to store.
+                    // The cancel request already wrote the CANCELLED status and announced the
+                    // end of the job. Nothing is left to do.
                     log.info("Job {} was cancelled and its container stopped", jobId);
                 }
                 return;
@@ -132,6 +147,7 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
                 result.outputTruncated(),
                 result.durationMs(),
                 Instant.now());
+        outputs.publishEnd(jobId);
         log.info(
                 "Job {} is {}{} after {} ms{}",
                 jobId,
@@ -143,6 +159,7 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
 
     private void fail(UUID jobId, FailureReason reason) {
         jobs.finish(jobId, workerId, JobStatus.FAILED, reason, null, null, null, false, null, Instant.now());
+        outputs.publishEnd(jobId);
     }
 
     /** PostgreSQL cannot store the NUL character in text, and a job is free to print one. */

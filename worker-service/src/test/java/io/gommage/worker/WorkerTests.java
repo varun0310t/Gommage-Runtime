@@ -8,6 +8,8 @@ import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobControlMessage;
 import io.gommage.common.messaging.JobMessage;
+import io.gommage.common.messaging.JobOutputMessage;
+import io.gommage.common.messaging.JobOutputMessage.Kind;
 import io.gommage.common.messaging.Topics;
 import io.gommage.jobstore.Job;
 import io.gommage.jobstore.JobRepository;
@@ -19,9 +21,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.kafka.autoconfigure.KafkaConnectionDetails;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -55,6 +63,9 @@ class WorkerTests {
 
     @Autowired
     private WorkerRecovery recovery;
+
+    @Autowired
+    private KafkaConnectionDetails kafkaConnection;
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry registry) {
@@ -189,6 +200,40 @@ class WorkerTests {
         }
     }
 
+    // ---- live output ---------------------------------------------------------------------------
+
+    @Test
+    void theOutputOfAJobIsOnTheOutputTopicWhileItStillRunsAndAnEndFollows() {
+        UUID id = submit(python("""
+                import sys, time
+                print('one')
+                time.sleep(4)
+                print('oops', file=sys.stderr)
+                print('two')
+                """));
+
+        await().atMost(PATIENCE).until(() -> !outputOf(id).isEmpty());
+        assertThat(statusOf(id)).as("status when the first output was on the topic").isEqualTo(JobStatus.RUNNING);
+        assertThat(outputOf(id).getFirst()).isEqualTo(new JobOutputMessage(id, 1, Kind.STDOUT, "one\n"));
+
+        Job job = awaitFinal(id);
+        List<JobOutputMessage> messages = awaitEnd(id);
+        List<JobOutputMessage> pieces = messages.subList(0, messages.size() - 1);
+        assertThat(pieces).extracting(JobOutputMessage::kind).doesNotContain(Kind.END);
+        assertThat(pieces).extracting(JobOutputMessage::seq).isSorted().doesNotHaveDuplicates().startsWith(1L);
+        assertThat(textOf(pieces, Kind.STDOUT)).isEqualTo(job.getStdout()).isEqualTo("one\ntwo\n");
+        assertThat(textOf(pieces, Kind.STDERR)).isEqualTo(job.getStderr()).isEqualTo("oops\n");
+    }
+
+    @Test
+    void aJobThatCouldNotBeRunStillGetsAnEnd() {
+        UUID id = submit(new Job("broken", "anything", null, 500, 256, 10));
+
+        awaitFinal(id);
+
+        assertThat(awaitEnd(id)).containsExactly(JobOutputMessage.end(id));
+    }
+
     // ---- what the queue can throw at a worker -------------------------------------------------
 
     @Test
@@ -275,6 +320,9 @@ class WorkerTests {
         // Another worker's job and a job still in line are not this worker's to fail.
         assertThat(statusOf(someoneElses.getId())).isEqualTo(JobStatus.RUNNING);
         assertThat(statusOf(waiting.getId())).isEqualTo(JobStatus.QUEUED);
+        // Anyone still watching the failed job is told that it has ended.
+        assertThat(awaitEnd(mine.getId())).containsExactly(JobOutputMessage.end(mine.getId()));
+        assertThat(outputOf(someoneElses.getId())).isEmpty();
 
         // Finish them, so the next test does not wait for jobs that nobody runs.
         jobs.failAsLost(someoneElses.getId(), "another-worker", Instant.now());
@@ -338,6 +386,46 @@ class WorkerTests {
             return status != JobStatus.QUEUED && status != JobStatus.RUNNING;
         });
         return jobs.findById(id).orElseThrow();
+    }
+
+    /** Waits for the END message of the job and returns everything on the output topic about it. */
+    private List<JobOutputMessage> awaitEnd(UUID jobId) {
+        await().atMost(PATIENCE).until(() -> outputOf(jobId).stream().anyMatch(m -> m.kind() == Kind.END));
+        List<JobOutputMessage> messages = outputOf(jobId);
+        assertThat(messages.getLast().kind()).as("the last message about the job").isEqualTo(Kind.END);
+        return messages;
+    }
+
+    private static String textOf(List<JobOutputMessage> pieces, Kind kind) {
+        return pieces.stream()
+                .filter(piece -> piece.kind() == kind)
+                .map(JobOutputMessage::data)
+                .collect(Collectors.joining());
+    }
+
+    /** Reads the output topic from the start and returns the messages about the job, in order. */
+    private List<JobOutputMessage> outputOf(UUID jobId) {
+        Map<String, Object> settings = Map.of(
+                "bootstrap.servers", String.join(",", kafkaConnection.getBootstrapServers()),
+                "key.deserializer", StringDeserializer.class,
+                "value.deserializer", StringDeserializer.class);
+        List<JobOutputMessage> messages = new ArrayList<>();
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(settings)) {
+            List<TopicPartition> partitions = consumer.partitionsFor(Topics.JOB_OUTPUT).stream()
+                    .map(info -> new TopicPartition(Topics.JOB_OUTPUT, info.partition()))
+                    .toList();
+            Map<TopicPartition, Long> ends = consumer.endOffsets(partitions);
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            while (partitions.stream().anyMatch(partition -> consumer.position(partition) < ends.get(partition))) {
+                for (ConsumerRecord<String, String> message : consumer.poll(Duration.ofMillis(200))) {
+                    if (jobId.toString().equals(message.key())) {
+                        messages.add(json.readValue(message.value(), JobOutputMessage.class));
+                    }
+                }
+            }
+        }
+        return messages;
     }
 
     /** How many containers exist for the job right now, running or stopped. */

@@ -13,6 +13,11 @@ spring:
     open-in-view: false
   kafka:
     bootstrap-servers: ${GOMMAGE_KAFKA_SERVERS:localhost:9092}
+    producer:
+      properties:
+        # The worker only sends live output, which is an extra. When Kafka cannot be reached,
+        # give up on a message after 2 seconds instead of the default 60.
+        max.block.ms: 2000
     listener:
       # A message is marked as done only after its listener method has returned. For a job that
       # is after the job reached a final status, so a worker that dies mid-job gets the message

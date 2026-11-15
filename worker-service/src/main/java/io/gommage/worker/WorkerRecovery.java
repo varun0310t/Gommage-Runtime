@@ -29,11 +29,14 @@ public class WorkerRecovery implements SmartInitializingSingleton {
 
     private final JobRepository jobs;
     private final SandboxRunner sandbox;
+    private final OutputPublisher outputs;
     private final String workerId;
 
-    public WorkerRecovery(JobRepository jobs, SandboxRunner sandbox, WorkerProperties properties) {
+    public WorkerRecovery(
+            JobRepository jobs, SandboxRunner sandbox, OutputPublisher outputs, WorkerProperties properties) {
         this.jobs = jobs;
         this.sandbox = sandbox;
+        this.outputs = outputs;
         this.workerId = properties.id();
     }
 
@@ -49,6 +52,8 @@ public class WorkerRecovery implements SmartInitializingSingleton {
         for (UUID jobId : lost) {
             sandbox.cleanUp(jobId);
             failed += jobs.failAsLost(jobId, workerId, Instant.now());
+            // A client may still be watching the job. This closes its stream.
+            outputs.publishEnd(jobId);
         }
         if (failed > 0) {
             log.warn("Failed {} job(s) that worker {} was running when it last stopped", failed, workerId);

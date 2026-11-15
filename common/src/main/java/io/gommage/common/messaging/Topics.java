@@ -21,6 +21,21 @@ public final class Topics {
      */
     public static final String JOB_CONTROL = "sandbox.job-control";
 
+    /**
+     * The output of running jobs, piece by piece, as {@link JobOutputMessage}s. The worker running
+     * a job writes them; every API instance reads every message, because a client watching the
+     * job may be connected to any of them.
+     */
+    public static final String JOB_OUTPUT = "sandbox.job-output";
+
+    public static final int JOB_OUTPUT_PARTITIONS = 6;
+
+    /**
+     * How long Kafka keeps output messages, in milliseconds: one hour. They are only for
+     * watching a job live. The full output is in the database once the job has ended.
+     */
+    public static final String JOB_OUTPUT_RETENTION_MS = "3600000";
+
     /** The consumer group all workers share for {@link #JOBS}. */
     public static final String WORKERS_GROUP = "sandbox-workers";
 
