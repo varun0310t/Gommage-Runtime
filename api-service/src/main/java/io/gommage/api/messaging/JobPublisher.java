@@ -2,6 +2,7 @@ package io.gommage.api.messaging;
 
 import io.gommage.common.messaging.JobControlMessage;
 import io.gommage.common.messaging.JobMessage;
+import io.gommage.common.messaging.JobOutputMessage;
 import io.gommage.common.messaging.Topics;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -12,7 +13,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Sends messages about jobs to the workers. Each call waits until the broker has stored the
+ * Sends messages about jobs to the workers and to the other API instances. Each call waits until the broker has stored the
  * message, so when it returns the message cannot be lost any more.
  */
 @Component
@@ -44,6 +45,16 @@ public class JobPublisher {
      */
     public void publishCancel(UUID jobId) {
         send(Topics.JOB_CONTROL, jobId, new JobControlMessage(jobId, JobControlMessage.Action.CANCEL));
+    }
+
+    /**
+     * Tells every API instance that the job has ended, so they close the streams of clients
+     * watching it. For a job the API ended itself; a worker announces the end of a job it ran.
+     *
+     * @throws QueueUnavailableException if the message could not be stored
+     */
+    public void publishEnd(UUID jobId) {
+        send(Topics.JOB_OUTPUT, jobId, JobOutputMessage.end(jobId));
     }
 
     /** The job id is the key, so all messages about one job stay in order on one partition. */

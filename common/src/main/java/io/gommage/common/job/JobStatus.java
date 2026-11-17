@@ -10,5 +10,10 @@ public enum JobStatus {
     SUCCEEDED,
     FAILED,
     TIMED_OUT,
-    CANCELLED
+    CANCELLED;
+
+    /** Whether the job has ended, however it ended. */
+    public boolean isFinal() {
+        return this != QUEUED && this != RUNNING;
+    }
 }

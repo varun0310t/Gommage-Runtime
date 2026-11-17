@@ -95,9 +95,13 @@ public class JobService {
         }
         try {
             publisher.publishCancel(id);
+            // For clients watching the job. No worker announces this end: a queued job never
+            // reaches one, and a worker whose job was cancelled under it stays silent.
+            publisher.publishEnd(id);
         } catch (QueueUnavailableException e) {
             // The job is cancelled either way. Without the signal a running container is not
-            // stopped early: it runs to its time limit and its result is dropped.
+            // stopped early: it runs to its time limit and its result is dropped. Clients
+            // watching the job are told a few seconds late, by the check in JobStreams.
             log.warn("Job {} is cancelled, but the workers could not be told", id, e);
         }
         return get(id);

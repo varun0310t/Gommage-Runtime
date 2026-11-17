@@ -5,21 +5,31 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Receives a container's output as Docker sends it and keeps stdout and stderr apart. Each stream
  * is kept up to the limit; anything after that is dropped, so a job that prints without end
  * cannot use up the memory of the process running it.
+ *
+ * <p>Whatever is kept is also passed to the listener at once, so the output can be shown while
+ * the job is still running.
  */
 final class OutputCollector extends ResultCallback.Adapter<Frame> {
 
+    private static final Logger log = LoggerFactory.getLogger(OutputCollector.class);
+
     private final int limitBytes;
+    private final OutputListener listener;
     private final ByteArrayOutputStream stdout = new ByteArrayOutputStream();
     private final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
     private boolean truncated;
 
-    OutputCollector(int limitBytes) {
+    OutputCollector(int limitBytes, OutputListener listener) {
         this.limitBytes = limitBytes;
+        this.listener = listener;
     }
 
     @Override
@@ -28,13 +38,25 @@ final class OutputCollector extends ResultCallback.Adapter<Frame> {
         if (payload == null) {
             return;
         }
-        ByteArrayOutputStream target = frame.getStreamType() == StreamType.STDERR ? stderr : stdout;
+        StdStream stream = frame.getStreamType() == StreamType.STDERR ? StdStream.STDERR : StdStream.STDOUT;
+        ByteArrayOutputStream target = stream == StdStream.STDERR ? stderr : stdout;
         int room = limitBytes - target.size();
         if (payload.length > room) {
             truncated = true;
         }
         if (room > 0) {
-            target.write(payload, 0, Math.min(room, payload.length));
+            int kept = Math.min(room, payload.length);
+            target.write(payload, 0, kept);
+            tellListener(stream, kept == payload.length ? payload : Arrays.copyOf(payload, kept));
+        }
+    }
+
+    /** Showing the output live is an extra. A listener that fails must not fail the job. */
+    private void tellListener(StdStream stream, byte[] data) {
+        try {
+            listener.onOutput(stream, data);
+        } catch (RuntimeException e) {
+            log.warn("The output listener failed. The job goes on and its result is not affected.", e);
         }
     }
 

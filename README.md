@@ -29,13 +29,44 @@ curl localhost:8080/api/v1/jobs/<job id>
 curl -X POST localhost:8080/api/v1/jobs/<job id>/cancel    # stops a queued or running job
 ```
 
+### Watching the output live
+
+```bash
+curl -N localhost:8080/api/v1/jobs/<job id>/stream
+```
+
+The answer is a stream of [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) that stays open while the job runs:
+
+```
+id:1
+event:stdout
+data:{"text":"tick 1\n"}
+
+id:2
+event:stderr
+data:{"text":"a warning\n"}
+
+event:done
+data:{"status":"SUCCEEDED","failureReason":null,"exitCode":0,"durationMs":3012,"outputTruncated":false}
+```
+
+- `stdout` and `stderr` events carry the output piece by piece, as the job produces it.
+- `done` is always the last event. After it the server closes the connection.
+- A client that connects while the job is running first gets everything the job has printed so far.
+- A client whose connection dropped can connect again with the header `Last-Event-ID: <id of the last event it got>` and the stream goes on from there.
+- A job that has already ended answers at once with its whole output and `done`.
+- Lines that start with `:` are keep-alives and can be ignored.
+
+The live stream is best effort. If a piece gets lost on the way, the stream still ends with `done`, and `GET /api/v1/jobs/<job id>` always has the complete output.
+
 A job goes from `QUEUED` to `RUNNING` to one of `SUCCEEDED`, `FAILED` or `TIMED_OUT`, or to `CANCELLED` if it is cancelled before it finishes. Each job runs in its own container with no network, a read-only filesystem, an unprivileged user, and limits on memory, CPU, processes and time. The container is removed when the job ends.
 
 ## How a job travels
 
 1. The API stores the job in PostgreSQL as `QUEUED` and puts its id on the Kafka topic `sandbox.jobs`.
 2. A worker takes the id, claims the job (`QUEUED` to `RUNNING`) and runs it in a container.
-3. The worker writes the result and final status to PostgreSQL, where the API reads it.
+3. While the job runs, the worker sends its output in small pieces to the topic `sandbox.job-output`. Every API instance reads them and passes them on to the clients watching that job.
+4. The worker writes the result and final status to PostgreSQL, where the API reads it, and then puts an `END` message on `sandbox.job-output` so the API closes the job's streams.
 
 A cancel is written to PostgreSQL by the API at once, then sent to every worker on `sandbox.job-control` so the one running the job stops its container.
 

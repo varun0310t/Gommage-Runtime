@@ -27,6 +27,19 @@ server:
   port: 8080
 
 gommage:
+  stream:
+    # How often the live output streams are looked after: a keep-alive is sent to every
+    # connected client, ended jobs are noticed and old output is dropped from memory.
+    check-every: 5s
+    # A worker announces the end of a job with a message. If that message has not come this
+    # long after the job's final status was written, the check closes the job's streams itself.
+    end-grace: 5s
+    # How long a job's output stays in memory after the job has ended, for clients that connect
+    # late or again. After that they get the output from the database.
+    keep-ended: 60s
+    # A job that has not ended and has had no output and no new client for this long is given
+    # up on, and its output is dropped from memory.
+    max-idle: 15m
   jobs:
     # The languages this API accepts. A worker needs a matching entry under
     # gommage.sandbox.languages to run them.

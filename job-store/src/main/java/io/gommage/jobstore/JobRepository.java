@@ -3,6 +3,7 @@ package io.gommage.jobstore;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
@@ -29,6 +30,10 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     /** The ids of the jobs the given worker claimed and has not finished. */
     @Query("select j.id from Job j where j.status = RUNNING and j.workerId = :workerId")
     List<UUID> findRunningIdsOfWorker(String workerId);
+
+    /** Of the given jobs, the ids of those that reached a final status before the given moment. */
+    @Query("select j.id from Job j where j.id in :ids and j.finishedAt < :before")
+    List<UUID> findIdsFinishedBefore(Collection<UUID> ids, Instant before);
 
     /**
      * Takes a QUEUED job for running, in the name of one worker.

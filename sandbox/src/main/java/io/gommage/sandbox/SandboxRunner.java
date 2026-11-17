@@ -16,7 +16,16 @@ public interface SandboxRunner {
      * @throws SandboxException if the sandbox itself failed. Code that exits with an error, runs
      *     too long or uses too much memory is a normal result, not an exception.
      */
-    SandboxResult run(JobSpec spec) throws SandboxException;
+    default SandboxResult run(JobSpec spec) throws SandboxException {
+        return run(spec, OutputListener.NONE);
+    }
+
+    /**
+     * Like {@link #run(JobSpec)}, and also passes the output to the listener while the job is
+     * running. By the time this method returns, the listener has been given everything that is
+     * in the result.
+     */
+    SandboxResult run(JobSpec spec, OutputListener listener) throws SandboxException;
 
     /**
      * Stops a job that this runner is running right now. The {@link #run} call for that job then

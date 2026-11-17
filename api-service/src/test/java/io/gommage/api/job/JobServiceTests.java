@@ -65,6 +65,7 @@ class JobServiceTests {
         assertThatThrownBy(() -> service.cancel(ID)).isInstanceOf(JobAlreadyFinishedException.class);
 
         verify(publisher, never()).publishCancel(any());
+        verify(publisher, never()).publishEnd(any());
     }
 
     private static Job jobWith(JobStatus status) {

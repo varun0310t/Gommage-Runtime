@@ -251,6 +251,11 @@ class JobApiTests {
         assertThat(signals).hasSize(1);
         assertThat(json.readTree(signals.get(0)))
                 .isEqualTo(json.readTree("{\"jobId\": \"" + id + "\", \"action\": \"CANCEL\"}"));
+
+        // And the end of the job is announced, for clients watching its output.
+        List<String> output = messagesAbout(Topics.JOB_OUTPUT, id);
+        assertThat(output).hasSize(1);
+        assertThat(json.readTree(output.get(0)).get("kind").asString()).isEqualTo("END");
     }
 
     @Test
