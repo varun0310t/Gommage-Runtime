@@ -6,6 +6,8 @@ import com.github.dockerjava.api.model.StreamType;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,6 +28,9 @@ final class OutputCollector extends ResultCallback.Adapter<Frame> {
     private final ByteArrayOutputStream stdout = new ByteArrayOutputStream();
     private final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
     private boolean truncated;
+
+    /** Counted down when Docker has closed the stream, normally or with an error. */
+    private final CountDownLatch ended = new CountDownLatch(1);
 
     OutputCollector(int limitBytes, OutputListener listener) {
         this.limitBytes = limitBytes;
@@ -49,6 +54,31 @@ final class OutputCollector extends ResultCallback.Adapter<Frame> {
             target.write(payload, 0, kept);
             tellListener(stream, kept == payload.length ? payload : Arrays.copyOf(payload, kept));
         }
+    }
+
+    @Override
+    public void onComplete() {
+        ended.countDown();
+        super.onComplete();
+    }
+
+    @Override
+    public void onError(Throwable throwable) {
+        ended.countDown();
+        super.onError(throwable);
+    }
+
+    /**
+     * Waits until Docker has sent everything and closed the stream.
+     *
+     * <p>Unlike {@link #awaitCompletion(long, TimeUnit)}, this leaves the stream open when the time
+     * runs out. docker-java's own method always closes it on the way out, so calling that one with
+     * a short timeout, again and again, cuts the output off.
+     *
+     * @return true if the stream has ended, false if the time ran out first
+     */
+    boolean awaitEnd(long timeout, TimeUnit unit) throws InterruptedException {
+        return ended.await(timeout, unit);
     }
 
     /** Showing the output live is an extra. A listener that fails must not fail the job. */

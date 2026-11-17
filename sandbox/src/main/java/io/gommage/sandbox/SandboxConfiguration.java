@@ -11,7 +11,8 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * Sets up the sandbox for a Spring application. A service that runs jobs imports this class with
- * {@code @Import(SandboxConfiguration.class)} and gets a {@link SandboxRunner} bean.
+ * {@code @Import(SandboxConfiguration.class)} and gets a {@link SandboxRunner} and a
+ * {@link SessionSandbox} bean.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SandboxProperties.class)
@@ -35,5 +36,10 @@ public class SandboxConfiguration {
     @Bean
     SandboxRunner sandboxRunner(DockerClient dockerClient, SandboxProperties properties) {
         return new DockerSandboxRunner(dockerClient, properties);
+    }
+
+    @Bean
+    SessionSandbox sessionSandbox(DockerClient dockerClient, SandboxProperties properties) {
+        return new DockerSessionSandbox(dockerClient, properties);
     }
 }
