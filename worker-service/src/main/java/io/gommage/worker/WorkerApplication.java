@@ -7,13 +7,16 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * A worker. It takes job ids from Kafka, runs each job in a sandbox container and writes the
- * result to PostgreSQL. It has no HTTP port: clients only ever talk to the API.
+ * result to PostgreSQL. It also has an internal HTTP port, which only the API calls, and a row in
+ * the workers table that tells the API where that port is. Clients only ever talk to the API.
  */
 @SpringBootApplication
 @ConfigurationPropertiesScan
+@EnableScheduling
 @Import({JobStoreConfiguration.class, SandboxConfiguration.class})
 public class WorkerApplication {
 

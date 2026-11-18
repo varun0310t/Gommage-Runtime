@@ -1,0 +1,92 @@
+package io.gommage.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import io.gommage.jobstore.Worker;
+import io.gommage.jobstore.WorkerRepository;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * A worker with its HTTP port open writes its row in the workers table and keeps it fresh. Starts
+ * a real web server on a random port, so the row must name that port.
+ */
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfiguration.class)
+class WorkerRegistrationTests {
+
+    private static final String WORKER_ID = "registration-test-worker";
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("gommage.worker.id", () -> WORKER_ID);
+        // Short, so the tests do not wait long for a heartbeat.
+        registry.add("gommage.worker.heartbeat-every", () -> "1s");
+        registry.add(
+                "gommage.sandbox.jobs-dir",
+                () -> Path.of("build", "test-registration-jobs").toAbsolutePath().toString());
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private WorkerRepository workers;
+
+    @Test
+    void theWorkerRegistersWhereItsHttpPortIs() {
+        Worker worker = await().atMost(Duration.ofSeconds(5))
+                .until(() -> workers.findById(WORKER_ID).orElse(null), row -> row != null);
+
+        assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:" + port);
+        assertThat(worker.getMaxSessions()).isEqualTo(8);
+    }
+
+    @Test
+    void theHeartbeatKeepsTheRowFresh() {
+        Instant before = await().atMost(Duration.ofSeconds(5))
+                .until(() -> workers.findById(WORKER_ID).map(Worker::getLastSeenAt).orElse(null), seen -> seen != null);
+
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> workers.findById(WORKER_ID).map(Worker::getLastSeenAt).orElse(before), seen -> seen.isAfter(before));
+    }
+
+    @Test
+    void aWorkerWhoseRowWasDeletedRegistersAgain() {
+        await().atMost(Duration.ofSeconds(5)).until(() -> workers.existsById(WORKER_ID));
+
+        workers.deleteById(WORKER_ID);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> workers.existsById(WORKER_ID));
+        assertThat(workers.findById(WORKER_ID).orElseThrow().getBaseUrl()).isEqualTo("http://localhost:" + port);
+    }
+
+    @Test
+    void theRegisteredAddressReachesTheWorker() throws Exception {
+        Worker worker = await().atMost(Duration.ofSeconds(5))
+                .until(() -> workers.findById(WORKER_ID).orElse(null), row -> row != null);
+
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            HttpResponse<Void> response = http.send(
+                    HttpRequest.newBuilder(URI.create(worker.getBaseUrl() + "/no-such-path")).build(),
+                    HttpResponse.BodyHandlers.discarding());
+
+            // There are no endpoints yet. Any HTTP answer shows the port is open where the row says.
+            assertThat(response.statusCode()).isEqualTo(404);
+        }
+    }
+}

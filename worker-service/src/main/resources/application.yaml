@@ -1,6 +1,11 @@
 spring:
   application:
     name: worker-service
+  threads:
+    virtual:
+      # Requests to the internal port mostly wait: for Docker, or for their turn in a session.
+      # Virtual threads make that waiting cheap. Kafka listeners and scheduled tasks use them too.
+      enabled: true
   datasource:
     # Defaults match docker-compose.yml. Override with environment variables elsewhere.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
@@ -24,6 +29,13 @@ spring:
       # again when it is back.
       ack-mode: record
 
+# The internal HTTP port. Only the API calls it, to reach the sessions this worker holds. It has
+# no authentication, so it listens on this machine only by default; in a real deployment it must
+# only be reachable on a private network. A second worker on the same machine needs another port.
+server:
+  port: ${GOMMAGE_WORKER_PORT:8081}
+  address: ${GOMMAGE_WORKER_ADDRESS:127.0.0.1}
+
 gommage:
   worker:
     # Names this worker in the jobs it claims. Must be different for every worker and stay the
@@ -31,6 +43,15 @@ gommage:
     id: ${GOMMAGE_WORKER_ID:}
     # How many jobs this worker runs at the same time.
     concurrency: 4
+    # How the API reaches this worker's internal port. Empty means http://localhost:<the port>,
+    # which is right when the API runs on the same machine.
+    url: ${GOMMAGE_WORKER_URL:}
+    # How many sessions this worker may hold at the same time. Each one keeps its memory limit
+    # for as long as it lives. 0 means this worker takes no sessions.
+    max-sessions: 8
+    # How often this worker tells the database it is still alive. The API counts a worker as gone
+    # after about three missed heartbeats.
+    heartbeat-every: 5s
   sandbox:
     # Each job's code is written to <jobs-dir>/<job id>/ and that folder is mounted into the
     # job's container. Docker Desktop can only mount folders it shares with its virtual machine,
