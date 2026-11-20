@@ -1,0 +1,407 @@
+package io.gommage.worker.session;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Container;
+import com.jayway.jsonpath.JsonPath;
+import io.gommage.common.job.FailureReason;
+import io.gommage.common.job.JobStatus;
+import io.gommage.common.session.ExecRequest;
+import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.SessionEndReason;
+import io.gommage.common.session.SessionStatus;
+import io.gommage.common.session.StartSessionRequest;
+import io.gommage.common.session.StartSessionResponse;
+import io.gommage.jobstore.Session;
+import io.gommage.jobstore.SessionRepository;
+import io.gommage.sandbox.DockerSessionSandbox;
+import io.gommage.sandbox.SessionSandbox;
+import io.gommage.sandbox.SessionSpec;
+import io.gommage.worker.TestcontainersConfiguration;
+import io.gommage.worker.WorkerRecovery;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The worker's session endpoints over real HTTP, with real session containers and a real
+ * PostgreSQL and Kafka. Each test plays the part of the API: it inserts the session's row as
+ * STARTING on this worker, asks the worker to start it, and marks the row ACTIVE with the
+ * container id the worker answers with. Needs a running Docker daemon and the sandbox-python
+ * image, which the Gradle test task builds first.
+ */
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfiguration.class)
+class WorkerSessionTests {
+
+    private static final String WORKER_ID = "session-test-worker";
+    private static final String ANOTHER_WORKER = "another-worker";
+    private static final int MAX_SESSIONS = 2;
+    private static final Duration PATIENCE = Duration.ofSeconds(30);
+
+    private static final HttpClient HTTP =
+            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    @DynamicPropertySource
+    static void settings(DynamicPropertyRegistry registry) {
+        registry.add("gommage.worker.id", () -> WORKER_ID);
+        registry.add("gommage.worker.max-sessions", () -> MAX_SESSIONS);
+        // Short, so idle and crashed sessions are ended quickly.
+        registry.add("gommage.worker.session-check-every", () -> "1s");
+        // Inside the project folder: Docker Desktop only mounts folders under the home directory.
+        registry.add(
+                "gommage.sandbox.jobs-dir",
+                () -> Path.of("build", "test-session-jobs").toAbsolutePath().toString());
+        // An environment whose image does not exist, to see what a container that cannot start does.
+        registry.add("gommage.sandbox.sessions.environments.broken.image", () -> "gommage-no-such-image");
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private SessionRepository rows;
+
+    @Autowired
+    private Sessions sessions;
+
+    @Autowired
+    private SessionSandbox sessionSandbox;
+
+    @Autowired
+    private WorkerRecovery recovery;
+
+    @Autowired
+    private DockerClient docker;
+
+    @Autowired
+    private JsonMapper json;
+
+    /** The sessions a test placed, deleted after it whatever happened. */
+    private final List<UUID> placed = new ArrayList<>();
+
+    @AfterEach
+    void deleteEverythingAndCheckNothingIsLeft() {
+        for (UUID id : placed) {
+            assertThat(delete(id).statusCode()).isEqualTo(204);
+        }
+        await().atMost(PATIENCE).until(() -> placed.stream().noneMatch(sessions::holds));
+        await().atMost(PATIENCE).until(() -> containersOfThisWorker().isEmpty());
+        rows.deleteAll();
+    }
+
+    @AfterAll
+    static void closeClient() {
+        HTTP.close();
+    }
+
+    // ---- starting and running ---------------------------------------------------------------
+
+    @Test
+    void filesCarryOverFromOneExecToTheNextAndDeleteRemovesTheContainer() {
+        UUID id = placeAndStart();
+        Instant activatedAt = rows.findById(id).orElseThrow().getLastUsedAt();
+        assertThat(containersOfThisWorker()).hasSize(1);
+
+        assertThat(execOk(id, "python", "open('notes.txt', 'w').write('hello')").status())
+                .isEqualTo(JobStatus.SUCCEEDED);
+        ExecResult read = execOk(id, "shell", "cat notes.txt");
+        assertThat(read.stdout()).isEqualTo("hello");
+        assertThat(read.stderr()).isEmpty();
+        // Each exec moves the last use forward.
+        assertThat(rows.findById(id).orElseThrow().getLastUsedAt()).isAfter(activatedAt);
+
+        assertThat(delete(id).statusCode()).isEqualTo(204);
+
+        assertThat(sessions.holds(id)).isFalse();
+        assertThat(containersOfThisWorker()).isEmpty();
+        // The API ends the row as CLOSED. The worker leaves it alone.
+        assertThat(rows.findById(id).orElseThrow().getStatus()).isEqualTo(SessionStatus.ACTIVE);
+        // Deleting again, or deleting a session this worker never had, is not an error.
+        assertThat(delete(id).statusCode()).isEqualTo(204);
+        assertThat(delete(UUID.randomUUID()).statusCode()).isEqualTo(204);
+    }
+
+    @Test
+    void anExecResultUsesTheJobValues() {
+        UUID id = placeAndStart();
+
+        ExecResult failed = execOk(id, "python", "import sys\nprint('oops', file=sys.stderr)\nsys.exit(3)");
+        assertThat(failed.status()).isEqualTo(JobStatus.FAILED);
+        assertThat(failed.failureReason()).isEqualTo(FailureReason.NON_ZERO_EXIT);
+        assertThat(failed.exitCode()).isEqualTo(3);
+        assertThat(failed.stderr()).isEqualTo("oops\n");
+
+        ExecResult slow = resultOf(exec(id, new ExecRequest("shell", "sleep 30", null, 1)));
+        assertThat(slow.status()).isEqualTo(JobStatus.TIMED_OUT);
+        assertThat(slow.failureReason()).isNull();
+
+        ExecResult ok = execOk(id, "shell", "echo still here");
+        assertThat(ok.status()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(ok.failureReason()).isNull();
+        assertThat(ok.exitCode()).isZero();
+        assertThat(ok.stdout()).isEqualTo("still here\n");
+    }
+
+    @Test
+    void twoSlowExecsRunOneAfterTheOtherInTheOrderTheyCame() throws Exception {
+        UUID id = placeAndStart();
+
+        CompletableFuture<HttpResponse<String>> first =
+                execAsync(id, "echo start-a >> log; sleep 1; echo end-a >> log");
+        // So the first is surely in line before the second is sent.
+        await().atMost(PATIENCE).pollInterval(Duration.ofMillis(20)).until(() -> sessions.execsInLine(id) == 1);
+        CompletableFuture<HttpResponse<String>> second =
+                execAsync(id, "echo start-b >> log; sleep 1; echo end-b >> log");
+
+        assertThat(first.get(30, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        assertThat(second.get(30, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        // Side by side, the lines would mix.
+        assertThat(execOk(id, "shell", "cat log").stdout().lines())
+                .containsExactly("start-a", "end-a", "start-b", "end-b");
+    }
+
+    @Test
+    void withOneExecRunningAndFourWaitingTheNextGets429() throws Exception {
+        UUID id = placeAndStart();
+
+        List<CompletableFuture<HttpResponse<String>>> inLine = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            inLine.add(execAsync(id, "sleep 2"));
+        }
+        await().atMost(PATIENCE).pollInterval(Duration.ofMillis(20)).until(() -> sessions.execsInLine(id) == 5);
+
+        HttpResponse<String> tooMany = exec(id, new ExecRequest("shell", "echo too many", null, 10));
+        assertThat(tooMany.statusCode()).isEqualTo(429);
+
+        for (CompletableFuture<HttpResponse<String>> exec : inLine) {
+            assertThat(exec.get(60, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        }
+        // Once the line is short again, execs are taken again.
+        assertThat(execOk(id, "shell", "echo hi").stdout()).isEqualTo("hi\n");
+    }
+
+    // ---- ending -----------------------------------------------------------------------------
+
+    @Test
+    void aSessionWithNoExecForItsIdleTimeoutEndsAsIdleTimeout() {
+        UUID id = place("python", WORKER_ID, 2, 600);
+        startAndActivate(id);
+
+        assertThat(awaitEnded(id).getEndReason()).isEqualTo(SessionEndReason.IDLE_TIMEOUT);
+        await().atMost(PATIENCE).until(() -> containersOfThisWorker().isEmpty());
+        assertThat(sessions.holds(id)).isFalse();
+    }
+
+    @Test
+    void aContainerRemovedBehindTheWorkersBackEndsAsCrashed() {
+        UUID id = place("python", WORKER_ID, 300, 600);
+        String containerId = startAndActivate(id);
+
+        docker.removeContainerCmd(containerId).withForce(true).exec();
+
+        assertThat(awaitEnded(id).getEndReason()).isEqualTo(SessionEndReason.CRASHED);
+        HttpResponse<String> next = exec(id, new ExecRequest("shell", "echo hi", null, 10));
+        assertThat(next.statusCode()).isEqualTo(409);
+        assertThat((String) JsonPath.read(next.body(), "$.endReason")).isEqualTo("CRASHED");
+    }
+
+    @Test
+    void aSessionEndedBySomeoneElseHasItsContainerRemovedAndItsRowLeftAsItWas() {
+        UUID id = placeAndStart();
+        rows.end(id, SessionEndReason.WORKER_LOST, Instant.now());
+        Session ended = rows.findById(id).orElseThrow();
+
+        await().atMost(PATIENCE).until(() -> !sessions.holds(id));
+        await().atMost(PATIENCE).until(() -> containersOfThisWorker().isEmpty());
+
+        Session afterwards = rows.findById(id).orElseThrow();
+        assertThat(afterwards.getEndReason()).isEqualTo(SessionEndReason.WORKER_LOST);
+        assertThat(afterwards.getEndedAt()).isEqualTo(ended.getEndedAt());
+    }
+
+    // ---- refusals ---------------------------------------------------------------------------
+
+    @Test
+    void aFullWorkerRefusesAnotherSession() {
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            placeAndStart();
+        }
+        UUID tooMany = place("python", WORKER_ID, 300, 600);
+
+        assertThat(start(tooMany).statusCode()).isEqualTo(503);
+
+        assertThat(containersOfThisWorker()).hasSize(MAX_SESSIONS);
+        // Ending it as START_FAILED is the API's job.
+        assertThat(rows.findById(tooMany).orElseThrow().getStatus()).isEqualTo(SessionStatus.STARTING);
+    }
+
+    @Test
+    void unknownEnvironmentsLanguagesAndSessionsAreRefused() {
+        UUID ruby = place("ruby", WORKER_ID, 300, 600);
+        assertThat(start(ruby).statusCode()).isEqualTo(400);
+
+        UUID id = placeAndStart();
+        assertThat(exec(id, new ExecRequest("ruby", "puts 1", null, 10)).statusCode()).isEqualTo(400);
+        assertThat(exec(id, new ExecRequest("python", "print(1)", null, 0)).statusCode()).isEqualTo(400);
+        assertThat(exec(UUID.randomUUID(), new ExecRequest("python", "print(1)", null, 10)).statusCode())
+                .isEqualTo(404);
+        assertThat(start(id).statusCode()).isEqualTo(409);
+
+        // None of that hurt the session.
+        assertThat(execOk(id, "python", "print(1)").stdout()).isEqualTo("1\n");
+    }
+
+    @Test
+    void aContainerThatCannotStartGives500WithoutDockerDetails() {
+        UUID id = place("broken", WORKER_ID, 300, 600);
+
+        HttpResponse<String> response = start(id);
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertThat(response.body()).doesNotContain("gommage-no-such-image");
+        assertThat(sessions.holds(id)).isFalse();
+        // The place it took while starting is free again.
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            placeAndStart();
+        }
+    }
+
+    // ---- recovery after a crash ---------------------------------------------------------------
+
+    @Test
+    void recoveryRemovesALeftoverContainerAndEndsItsRowAsWorkerLost() throws Exception {
+        // A container and an ACTIVE row with nothing in this process holding them: what a killed
+        // worker leaves behind.
+        UUID mine = place("python", WORKER_ID, 300, 600);
+        String containerId = sessionSandbox.start(new SessionSpec(mine, WORKER_ID, "python", 500, 256, 600));
+        rows.activate(mine, containerId, Instant.now());
+        UUID elsewhere = place("python", ANOTHER_WORKER, 300, 600);
+
+        assertThat(recovery.endLostSessions()).isEqualTo(1);
+
+        Session lost = rows.findById(mine).orElseThrow();
+        assertThat(lost.getStatus()).isEqualTo(SessionStatus.ENDED);
+        assertThat(lost.getEndReason()).isEqualTo(SessionEndReason.WORKER_LOST);
+        assertThat(containersOfThisWorker()).isEmpty();
+        assertThat(rows.findById(elsewhere).orElseThrow().getStatus()).isEqualTo(SessionStatus.STARTING);
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------
+
+    /** Inserts a session's row as the API does when it places one: STARTING on the given worker. */
+    private UUID place(String environment, String workerId, int idleTimeoutSec, int maxLifetimeSec) {
+        UUID id = rows.save(new Session(environment, 500, 256, idleTimeoutSec, maxLifetimeSec, workerId)).getId();
+        placed.add(id);
+        return id;
+    }
+
+    private UUID placeAndStart() {
+        UUID id = place("python", WORKER_ID, 300, 600);
+        startAndActivate(id);
+        return id;
+    }
+
+    /** Starts the session and marks its row ACTIVE, as the API does. Returns the container id. */
+    private String startAndActivate(UUID id) {
+        HttpResponse<String> response = start(id);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        String containerId = json.readValue(response.body(), StartSessionResponse.class).containerId();
+        assertThat(rows.activate(id, containerId, Instant.now())).isEqualTo(1);
+        return containerId;
+    }
+
+    /** Asks the worker to start the session as its row describes it. */
+    private HttpResponse<String> start(UUID id) {
+        Session row = rows.findById(id).orElseThrow();
+        StartSessionRequest request = new StartSessionRequest(
+                id,
+                row.getEnvironment(),
+                row.getCpuMillicores(),
+                row.getMemoryMb(),
+                row.getIdleTimeoutSec(),
+                row.getMaxLifetimeSec());
+        return send(post("/internal/sessions", json.writeValueAsString(request)));
+    }
+
+    private HttpResponse<String> exec(UUID id, ExecRequest exec) {
+        return send(execRequest(id, exec));
+    }
+
+    private ExecResult execOk(UUID id, String language, String code) {
+        return resultOf(exec(id, new ExecRequest(language, code, null, 10)));
+    }
+
+    private ExecResult resultOf(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return json.readValue(response.body(), ExecResult.class);
+    }
+
+    private CompletableFuture<HttpResponse<String>> execAsync(UUID id, String shellCode) {
+        return HTTP.sendAsync(
+                execRequest(id, new ExecRequest("shell", shellCode, null, 10)).build(), BodyHandlers.ofString());
+    }
+
+    private HttpRequest.Builder execRequest(UUID id, ExecRequest exec) {
+        return post("/internal/sessions/" + id + "/exec", json.writeValueAsString(exec));
+    }
+
+    private HttpResponse<String> delete(UUID id) {
+        return send(request("/internal/sessions/" + id).DELETE());
+    }
+
+    private HttpRequest.Builder post(String path, String body) {
+        return request(path).header("Content-Type", "application/json").POST(BodyPublishers.ofString(body));
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(PATIENCE);
+    }
+
+    private static HttpResponse<String> send(HttpRequest.Builder request) {
+        try {
+            return HTTP.send(request.build(), BodyHandlers.ofString());
+        } catch (Exception e) {
+            throw new IllegalStateException("The request to the worker failed", e);
+        }
+    }
+
+    private Session awaitEnded(UUID id) {
+        await().atMost(PATIENCE)
+                .pollInterval(Duration.ofMillis(100))
+                .until(() -> rows.findById(id).orElseThrow().getStatus() == SessionStatus.ENDED);
+        return rows.findById(id).orElseThrow();
+    }
+
+    private List<Container> containersOfThisWorker() {
+        return docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(Map.of(DockerSessionSandbox.WORKER_ID_LABEL, WORKER_ID))
+                .exec();
+    }
+}

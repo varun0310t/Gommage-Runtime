@@ -1,0 +1,58 @@
+package io.gommage.worker.session;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/**
+ * Turns exceptions into RFC 9457 problem responses (application/problem+json), as the API does:
+ * one status per exception. The base class covers Spring's own errors, such as malformed JSON or a
+ * path id that is not a UUID.
+ */
+@RestControllerAdvice
+class SessionExceptionHandler extends ResponseEntityExceptionHandler {
+
+    @ExceptionHandler(InvalidSessionRequestException.class)
+    ProblemDetail invalid(InvalidSessionRequestException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(NotHeldHereException.class)
+    ProblemDetail notHeldHere(NotHeldHereException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(AlreadyStartedException.class)
+    ProblemDetail alreadyStarted(AlreadyStartedException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    /** Names the reason as "endReason", so the API can pass it on. */
+    @ExceptionHandler(SessionEndedException.class)
+    ProblemDetail ended(SessionEndedException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        if (ex.reason() != null) {
+            problem.setProperty("endReason", ex.reason().name());
+        }
+        return problem;
+    }
+
+    @ExceptionHandler(SessionBusyException.class)
+    ProblemDetail busy(SessionBusyException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
+    }
+
+    @ExceptionHandler(NoRoomException.class)
+    ProblemDetail noRoom(NoRoomException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    /** The cause can name host paths and Docker internals, so it goes to the log only. */
+    @ExceptionHandler(StartFailedException.class)
+    ProblemDetail startFailed(StartFailedException ex) {
+        logger.error(ex.getMessage(), ex);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage());
+    }
+}

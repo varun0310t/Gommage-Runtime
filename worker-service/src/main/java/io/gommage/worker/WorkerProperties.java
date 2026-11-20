@@ -18,6 +18,10 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     Null means http://localhost:&lt;the port this worker listens on&gt;.
  * @param maxSessions how many sessions this worker may hold at the same time. 0 means none.
  * @param heartbeatEvery how often this worker refreshes its row in the workers table
+ * @param sessionCheckEvery how often this worker looks for sessions to end: idle, past their
+ *     lifetime, crashed, or ended by the API
+ * @param maxWaitingExecs how many execs may wait for their turn in one session while another one
+ *     runs. One more gets 429.
  */
 @ConfigurationProperties("gommage.worker")
 public record WorkerProperties(
@@ -25,7 +29,9 @@ public record WorkerProperties(
         int concurrency,
         String url,
         @DefaultValue("8") int maxSessions,
-        @DefaultValue("5s") Duration heartbeatEvery) {
+        @DefaultValue("5s") Duration heartbeatEvery,
+        @DefaultValue("30s") Duration sessionCheckEvery,
+        @DefaultValue("4") int maxWaitingExecs) {
 
     public WorkerProperties {
         if (id == null || id.isBlank()) {
@@ -41,6 +47,14 @@ public record WorkerProperties(
         if (heartbeatEvery == null || heartbeatEvery.isNegative() || heartbeatEvery.isZero()) {
             throw new IllegalArgumentException(
                     "gommage.worker.heartbeat-every must be longer than zero, but was: " + heartbeatEvery);
+        }
+        if (sessionCheckEvery == null || sessionCheckEvery.isNegative() || sessionCheckEvery.isZero()) {
+            throw new IllegalArgumentException(
+                    "gommage.worker.session-check-every must be longer than zero, but was: " + sessionCheckEvery);
+        }
+        if (maxWaitingExecs < 0) {
+            throw new IllegalArgumentException(
+                    "gommage.worker.max-waiting-execs must not be negative, but was: " + maxWaitingExecs);
         }
     }
 

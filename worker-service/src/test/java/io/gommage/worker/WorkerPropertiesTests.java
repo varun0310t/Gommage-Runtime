@@ -10,37 +10,55 @@ import org.junit.jupiter.api.Test;
 class WorkerPropertiesTests {
 
     private static final Duration FIVE_SECONDS = Duration.ofSeconds(5);
+    private static final Duration THIRTY_SECONDS = Duration.ofSeconds(30);
 
     @Test
     void aBlankUrlMeansTheDefault() {
-        assertThat(new WorkerProperties("w1", 4, "  ", 8, FIVE_SECONDS).url()).isNull();
+        assertThat(properties("  ", 8, FIVE_SECONDS).url()).isNull();
     }
 
     @Test
     void aTrailingSlashIsDropped() {
-        assertThat(new WorkerProperties("w1", 4, "http://10.0.0.5:8081/", 8, FIVE_SECONDS).url())
-                .isEqualTo("http://10.0.0.5:8081");
+        assertThat(properties("http://10.0.0.5:8081/", 8, FIVE_SECONDS).url()).isEqualTo("http://10.0.0.5:8081");
     }
 
     @Test
     void aUrlWithoutHttpOrAHostIsRefused() {
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, "10.0.0.5:8081", 8, FIVE_SECONDS))
+        assertThatThrownBy(() -> properties("10.0.0.5:8081", 8, FIVE_SECONDS))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("gommage.worker.url");
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, "ftp://10.0.0.5", 8, FIVE_SECONDS))
+        assertThatThrownBy(() -> properties("ftp://10.0.0.5", 8, FIVE_SECONDS))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void zeroSessionsIsAllowedButFewerIsNot() {
-        assertThat(new WorkerProperties("w1", 4, null, 0, FIVE_SECONDS).maxSessions()).isZero();
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, -1, FIVE_SECONDS))
+        assertThat(properties(null, 0, FIVE_SECONDS).maxSessions()).isZero();
+        assertThatThrownBy(() -> properties(null, -1, FIVE_SECONDS))
                 .hasMessageContaining("gommage.worker.max-sessions");
     }
 
     @Test
     void theHeartbeatMustBeLongerThanZero() {
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, Duration.ZERO))
+        assertThatThrownBy(() -> properties(null, 8, Duration.ZERO))
                 .hasMessageContaining("gommage.worker.heartbeat-every");
+    }
+
+    @Test
+    void theSessionCheckMustBeLongerThanZero() {
+        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, Duration.ZERO, 4))
+                .hasMessageContaining("gommage.worker.session-check-every");
+    }
+
+    @Test
+    void noWaitingExecsIsAllowedButFewerIsNot() {
+        assertThat(new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 0).maxWaitingExecs())
+                .isZero();
+        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, -1))
+                .hasMessageContaining("gommage.worker.max-waiting-execs");
+    }
+
+    private static WorkerProperties properties(String url, int maxSessions, Duration heartbeatEvery) {
+        return new WorkerProperties("w1", 4, url, maxSessions, heartbeatEvery, THIRTY_SECONDS, 4);
     }
 }
