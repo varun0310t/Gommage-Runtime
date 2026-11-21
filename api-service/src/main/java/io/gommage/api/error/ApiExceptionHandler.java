@@ -4,6 +4,12 @@ import io.gommage.api.job.InvalidJobException;
 import io.gommage.api.job.JobAlreadyFinishedException;
 import io.gommage.api.job.JobNotFoundException;
 import io.gommage.api.messaging.QueueUnavailableException;
+import io.gommage.api.session.InvalidSessionException;
+import io.gommage.api.session.NoWorkerAvailableException;
+import io.gommage.api.session.SessionBusyException;
+import io.gommage.api.session.SessionEndedException;
+import io.gommage.api.session.SessionNotFoundException;
+import io.gommage.api.session.SessionStartingException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -46,6 +52,42 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidJobException.class)
     ProblemDetail invalidJob(InvalidJobException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidSessionException.class)
+    ProblemDetail invalidSession(InvalidSessionException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(SessionNotFoundException.class)
+    ProblemDetail sessionNotFound(SessionNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    /** Names the reason as "endReason", such as IDLE_TIMEOUT or WORKER_LOST. */
+    @ExceptionHandler(SessionEndedException.class)
+    ProblemDetail sessionEnded(SessionEndedException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        if (ex.reason() != null) {
+            problem.setProperty("endReason", ex.reason().name());
+        }
+        return problem;
+    }
+
+    @ExceptionHandler(SessionStartingException.class)
+    ProblemDetail sessionStarting(SessionStartingException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(SessionBusyException.class)
+    ProblemDetail sessionBusy(SessionBusyException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
+    }
+
+    /** The message is a plain one. The cause, which names hosts and ports, has been logged. */
+    @ExceptionHandler(NoWorkerAvailableException.class)
+    ProblemDetail noWorkerAvailable(NoWorkerAvailableException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
     /** Adds an "errors" object, field name to message, so the client can see which field is wrong. */

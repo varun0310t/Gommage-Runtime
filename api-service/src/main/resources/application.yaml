@@ -1,6 +1,11 @@
 spring:
   application:
     name: api-service
+  # A session exec holds its request open until the exec has ended, which with execs waiting in
+  # line can take minutes. Virtual threads make that cheap.
+  threads:
+    virtual:
+      enabled: true
   datasource:
     # Defaults match docker-compose.yml. Override with environment variables elsewhere.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
@@ -53,3 +58,31 @@ gommage:
       cpu-millicores: 2000
       memory-mb: 1024
       timeout-sec: 60
+  sessions:
+    # What a session can be started as, and the exec languages each one runs. A worker needs a
+    # matching entry under gommage.sandbox.sessions.environments to start it.
+    environments:
+      python: [python, shell]
+    max-code-bytes: 65536
+    # For a session that does not ask. memory-mb also holds the files in /workspace.
+    default-limits:
+      cpu-millicores: 500
+      memory-mb: 512
+      idle-timeout-sec: 600
+      max-lifetime-sec: 3600
+    max-limits:
+      cpu-millicores: 2000
+      memory-mb: 1024
+      idle-timeout-sec: 600
+      max-lifetime-sec: 3600
+    # The time limit of one exec.
+    exec-timeout:
+      default-sec: 10
+      max-sec: 60
+    # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
+    # an exec may take to answer, waiting in line included.
+    max-waiting-execs: 4
+    # A worker whose last heartbeat is older than this counts as gone, and its sessions end as
+    # WORKER_LOST. Workers send one every 5 seconds.
+    worker-gone-after: 15s
+    lost-worker-check-every: 10s

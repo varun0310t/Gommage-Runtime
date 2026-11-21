@@ -19,13 +19,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 
 /**
  * The queries behind sessions, against a real PostgreSQL with the Flyway migrations applied. They
  * live in job-store, which has no test setup of its own, so the API's tests cover them.
+ *
+ * <p>The API's lost-worker check is set to run only after an hour. Otherwise it could end the
+ * sessions these tests set up on workers that have no row, or an old one, while a test runs.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
+@TestPropertySource(properties = "gommage.sessions.lost-worker-check-every=1h")
 class SessionRepositoryTests {
 
     private static final String URL = "http://localhost:8081";
