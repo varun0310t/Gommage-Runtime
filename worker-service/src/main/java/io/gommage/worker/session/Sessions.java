@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -79,6 +80,9 @@ public class Sessions {
 
     /** Guarded by "this". */
     private boolean shuttingDown;
+
+    /** Whether a session check is running, so that two never overlap. */
+    private final AtomicBoolean checking = new AtomicBoolean();
 
     public Sessions(
             SessionSandbox sandbox,
@@ -236,6 +240,11 @@ public class Sessions {
             log.error("An exec in session {} could not be run", id, e);
             return new ExecResult(JobStatus.FAILED, FailureReason.SANDBOX_ERROR, null, "", "", false, 0);
         }
+        if (session.endReason() != null) {
+            // It ended while this exec ran, such as by a delete. Removing the container killed the
+            // exec, and a killed exec on its own reads as OOM_KILLED.
+            throw new SessionEndedException(id, session.endReason());
+        }
         session.used(Instant.now());
         try {
             sessionRows.touch(id, Instant.now());
@@ -281,8 +290,8 @@ public class Sessions {
 
     /**
      * Removes the session's container and forgets the session. An exec still running in it is
-     * stopped, and execs waiting get 409 CLOSED. Does not write the row: the API has already ended
-     * it as CLOSED. Does nothing more when this worker does not hold the session.
+     * stopped, and it gets 409 CLOSED like the execs waiting. Does not write the row: the API has
+     * already ended it as CLOSED. Does nothing more when this worker does not hold the session.
      */
     public void delete(UUID id) {
         Held session = held.get(id);
@@ -304,23 +313,35 @@ public class Sessions {
      * for each session still held: past its maximum lifetime it ends as MAX_LIFETIME, even with an
      * exec running; with no exec running or waiting for longer than its idle timeout it ends as
      * IDLE_TIMEOUT; with its container not running it ends as CRASHED.
+     *
+     * <p>At a fixed rate, so each check runs on a thread of its own. Spring runs fixed-delay tasks
+     * on its one scheduler thread, where a check stuck on a slow Docker would hold up the heartbeat
+     * as well. A check that comes due while the last one still runs is skipped.
      */
-    @Scheduled(fixedDelayString = "${gommage.worker.session-check-every:30s}")
+    @Scheduled(fixedRateString = "${gommage.worker.session-check-every:30s}")
     void check() {
         if (held.isEmpty()) {
             return;
         }
-        dropThoseEndedByTheApi();
-        Instant now = Instant.now();
-        for (Held session : held.values()) {
-            try {
-                SessionEndReason due = dueEnd(session, now);
-                if (due != null && session.markEnded(due)) {
-                    end(session, due);
+        if (!checking.compareAndSet(false, true)) {
+            log.warn("The last session check is still running, so this one is skipped");
+            return;
+        }
+        try {
+            dropThoseEndedByTheApi();
+            Instant now = Instant.now();
+            for (Held session : held.values()) {
+                try {
+                    SessionEndReason due = dueEnd(session, now);
+                    if (due != null && session.markEnded(due)) {
+                        end(session, due);
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Could not check session {}. Trying again at the next check.", session.id(), e);
                 }
-            } catch (RuntimeException e) {
-                log.warn("Could not check session {}. Trying again at the next check.", session.id(), e);
             }
+        } finally {
+            checking.set(false);
         }
     }
 

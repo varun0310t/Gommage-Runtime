@@ -17,6 +17,11 @@ import org.springframework.stereotype.Component;
  * has not been refreshed for about three heartbeats as gone. A heartbeat that fails, such as
  * while the database is down, is logged and tried again on the next one. Without a web server,
  * as in tests that do not start one, nothing is written at all.
+ *
+ * <p>The heartbeat runs at a fixed rate, so each one runs on a thread of its own. Spring runs
+ * fixed-delay tasks on its one scheduler thread, where anything slow, such as a session check
+ * waiting for Docker, would hold the heartbeat up until the API counted this worker as gone. Two
+ * heartbeats that overlap do no harm: each only writes the time.
  */
 @Component
 public class WorkerRegistration {
@@ -44,7 +49,7 @@ public class WorkerRegistration {
     }
 
     @Scheduled(
-            fixedDelayString = "${gommage.worker.heartbeat-every}",
+            fixedRateString = "${gommage.worker.heartbeat-every}",
             initialDelayString = "${gommage.worker.heartbeat-every}")
     public void heartbeat() {
         if (url == null) {

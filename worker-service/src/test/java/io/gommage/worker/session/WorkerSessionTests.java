@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -232,6 +233,23 @@ class WorkerSessionTests {
     }
 
     @Test
+    void anExecRunningWhenItsSessionIsDeletedGets409Closed() throws Exception {
+        UUID id = place("python", WORKER_ID, 300, 600);
+        String containerId = startAndActivate(id);
+        CompletableFuture<HttpResponse<String>> running = HTTP.sendAsync(
+                execRequest(id, new ExecRequest("shell", "sleep 30", null, 60)).build(), BodyHandlers.ofString());
+        // Not only in line: its process runs in the container.
+        await().atMost(PATIENCE).pollInterval(Duration.ofMillis(50)).until(() -> runs(containerId, "sleep 30"));
+
+        assertThat(delete(id).statusCode()).isEqualTo(204);
+
+        // Removing the container kills the exec, which on its own looks like any other kill.
+        HttpResponse<String> response = running.get(30, TimeUnit.SECONDS);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(409);
+        assertThat((String) JsonPath.read(response.body(), "$.endReason")).isEqualTo("CLOSED");
+    }
+
+    @Test
     void aSessionEndedBySomeoneElseHasItsContainerRemovedAndItsRowLeftAsItWas() {
         UUID id = placeAndStart();
         rows.end(id, SessionEndReason.WORKER_LOST, Instant.now());
@@ -396,6 +414,12 @@ class WorkerSessionTests {
                 .pollInterval(Duration.ofMillis(100))
                 .until(() -> rows.findById(id).orElseThrow().getStatus() == SessionStatus.ENDED);
         return rows.findById(id).orElseThrow();
+    }
+
+    /** Whether a process with exactly this command line runs in the container. */
+    private boolean runs(String containerId, String command) {
+        return Arrays.stream(docker.topContainerCmd(containerId).exec().getProcesses())
+                .anyMatch(process -> process[process.length - 1].equals(command));
     }
 
     private List<Container> containersOfThisWorker() {
