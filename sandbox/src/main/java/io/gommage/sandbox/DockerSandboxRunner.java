@@ -7,28 +7,19 @@ import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
-import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
-import com.github.dockerjava.api.model.LogConfig;
-import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
 import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,9 +36,6 @@ public final class DockerSandboxRunner implements SandboxRunner {
     public static final String JOB_ID_LABEL = "gommage.job-id";
 
     private static final Logger log = LoggerFactory.getLogger(DockerSandboxRunner.class);
-
-    /** "nobody". Also the image's default; set again here so the image cannot weaken it. */
-    private static final String UNPRIVILEGED_USER = "65534:65534";
 
     private static final String STDIN_FILE = "stdin";
 
@@ -204,48 +192,21 @@ public final class DockerSandboxRunner implements SandboxRunner {
         return properties.jobsDir().resolve(jobId.toString());
     }
 
-    /**
-     * Writes the code and the stdin text into the job's folder. The permissions are set by hand
-     * because the container's user is not the user of this process and must still be able to read
-     * the files, whatever the umask of this process is.
-     */
+    /** Writes the code and the stdin text into the job's folder. */
     private static void writeJobFiles(Path jobDir, Language language, JobSpec spec) throws IOException {
-        Files.createDirectories(jobDir);
-        Files.setPosixFilePermissions(jobDir, PosixFilePermissions.fromString("rwxr-xr-x"));
-        writeReadableFile(jobDir.resolve(language.file()), spec.code());
-        writeReadableFile(jobDir.resolve(STDIN_FILE), spec.stdin() == null ? "" : spec.stdin());
-    }
-
-    private static void writeReadableFile(Path file, String content) throws IOException {
-        Files.writeString(file, content, StandardCharsets.UTF_8);
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        HostFiles.createReadableDir(jobDir);
+        HostFiles.writeReadableFile(jobDir.resolve(language.file()), spec.code());
+        HostFiles.writeReadableFile(jobDir.resolve(STDIN_FILE), spec.stdin() == null ? "" : spec.stdin());
     }
 
     private String createContainer(JobSpec spec, Language language, Path jobDir) {
-        long memoryBytes = spec.memoryMb() * 1024L * 1024L;
-        HostConfig hostConfig = HostConfig.newHostConfig()
-                .withMemory(memoryBytes)
-                // Memory plus swap. Equal to the memory limit, so the job gets no swap at all.
-                .withMemorySwap(memoryBytes)
-                // Docker counts CPU in billionths of a core.
-                .withNanoCPUs(spec.cpuMillicores() * 1_000_000L)
-                .withPidsLimit((long) properties.pidsLimit())
-                .withUlimits(List.of(new Ulimit("nofile", (long) properties.openFilesLimit(), (long)
-                        properties.openFilesLimit())))
-                .withNetworkMode("none")
-                .withReadonlyRootfs(true)
+        HostConfig hostConfig = ContainerRestrictions.hostConfig(properties, spec.cpuMillicores(), spec.memoryMb())
                 .withTmpFs(Map.of("/tmp", "rw,size=" + properties.tmpfsMb() + "m"))
-                .withBinds(new Bind(jobDir.toString(), new Volume("/job"), AccessMode.ro))
-                .withCapDrop(Capability.ALL)
-                .withSecurityOpts(List.of("no-new-privileges"))
-                // Docker keeps a copy of the output on disk. Without a cap, a job that prints
-                // without end would fill the disk, even though only the first part is kept here.
-                .withLogConfig(new LogConfig(
-                        LogConfig.LoggingType.JSON_FILE, Map.of("max-size", "8m", "max-file", "1")));
+                .withBinds(new Bind(jobDir.toString(), new Volume("/job"), AccessMode.ro));
 
         return docker.createContainerCmd(language.image())
                 .withCmd(language.command())
-                .withUser(UNPRIVILEGED_USER)
+                .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
                 .withLabels(Map.of(JOB_ID_LABEL, spec.jobId().toString()))
                 .withHostConfig(hostConfig)
                 .exec()
@@ -271,19 +232,6 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     private static void deleteJobDir(Path jobDir) {
-        if (!Files.exists(jobDir)) {
-            return;
-        }
-        try (Stream<Path> paths = Files.walk(jobDir)) {
-            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
-                try {
-                    Files.delete(path);
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
-                }
-            });
-        } catch (IOException | UncheckedIOException e) {
-            log.warn("Could not delete job folder {}", jobDir, e);
-        }
+        HostFiles.deleteTree(jobDir);
     }
 }

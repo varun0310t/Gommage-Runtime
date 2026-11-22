@@ -113,29 +113,19 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
     }
 
     private void store(UUID jobId, SandboxResult result) {
-        JobStatus status;
-        FailureReason failureReason = null;
-        switch (result.outcome()) {
-            case CANCELLED -> {
-                if (shuttingDown) {
-                    fail(jobId, FailureReason.WORKER_LOST);
-                } else {
-                    // The cancel request already wrote the CANCELLED status and announced the
-                    // end of the job. Nothing is left to do.
-                    log.info("Job {} was cancelled and its container stopped", jobId);
-                }
-                return;
+        if (result.outcome() == SandboxResult.Outcome.CANCELLED) {
+            if (shuttingDown) {
+                fail(jobId, FailureReason.WORKER_LOST);
+            } else {
+                // The cancel request already wrote the CANCELLED status and announced the end of
+                // the job. Nothing is left to do.
+                log.info("Job {} was cancelled and its container stopped", jobId);
             }
-            case TIMED_OUT -> status = JobStatus.TIMED_OUT;
-            case OOM_KILLED -> {
-                status = JobStatus.FAILED;
-                failureReason = FailureReason.OOM_KILLED;
-            }
-            default -> {
-                status = result.exitCode() == 0 ? JobStatus.SUCCEEDED : JobStatus.FAILED;
-                failureReason = result.exitCode() == 0 ? null : FailureReason.NON_ZERO_EXIT;
-            }
+            return;
         }
+        ResultStatus resultStatus = ResultStatus.of(result);
+        JobStatus status = resultStatus.status();
+        FailureReason failureReason = resultStatus.failureReason();
         int written = jobs.finish(
                 jobId,
                 workerId,
