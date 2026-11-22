@@ -16,9 +16,9 @@ import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
-import io.gommage.sandbox.DockerSessionSandbox;
 import io.gommage.sandbox.SessionSandbox;
 import io.gommage.sandbox.SessionSpec;
+import io.gommage.sandbox.WorkerIds;
 import io.gommage.worker.TestcontainersConfiguration;
 import io.gommage.worker.WorkerRecovery;
 import java.net.URI;
@@ -425,7 +425,7 @@ class WorkerSessionTests {
     private List<Container> containersOfThisWorker() {
         return docker.listContainersCmd()
                 .withShowAll(true)
-                .withLabelFilter(Map.of(DockerSessionSandbox.WORKER_ID_LABEL, WORKER_ID))
+                .withLabelFilter(Map.of(WorkerIds.LABEL, WORKER_ID))
                 .exec();
     }
 }

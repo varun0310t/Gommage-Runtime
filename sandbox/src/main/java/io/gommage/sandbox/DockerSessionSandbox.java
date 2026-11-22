@@ -52,11 +52,8 @@ import org.slf4j.LoggerFactory;
  */
 public final class DockerSessionSandbox implements SessionSandbox {
 
-    /** Label on every session container, holding the session id. */
+    /** Label on every session container, holding the session id. The container has {@link WorkerIds#LABEL} too. */
     public static final String SESSION_ID_LABEL = "gommage.session-id";
-
-    /** Label on every session container, holding the id of the worker that started it. */
-    public static final String WORKER_ID_LABEL = "gommage.worker-id";
 
     private static final String WORKSPACE = "/workspace";
     private static final String EXEC_DIR = "/exec";
@@ -118,7 +115,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .withWorkingDir(WORKSPACE)
                     .withLabels(Map.of(
                             SESSION_ID_LABEL, spec.sessionId().toString(),
-                            WORKER_ID_LABEL, spec.workerId()))
+                            WorkerIds.LABEL, spec.workerId()))
                     .withHostConfig(hostConfig)
                     .exec()
                     .getId();
@@ -289,7 +286,13 @@ public final class DockerSessionSandbox implements SessionSandbox {
     public Set<UUID> removeLeftovers(String workerId) {
         Path workerDir = workerDir(workerId);
         Set<UUID> removed = new HashSet<>();
-        for (Container container : containers(Map.of(WORKER_ID_LABEL, workerId))) {
+        // Both labels: the worker's job containers carry its id too, and they are not this
+        // sandbox's to remove.
+        List<Container> containers = docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(List.of(WorkerIds.LABEL + "=" + workerId, SESSION_ID_LABEL))
+                .exec();
+        for (Container container : containers) {
             String label = container.getLabels() == null ? null : container.getLabels().get(SESSION_ID_LABEL);
             removeContainer(container.getId());
             if (label == null) {
@@ -315,10 +318,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
     /** The folder that holds the session folders of one worker. */
     private Path workerDir(String workerId) {
-        if (!SessionSpec.isValidWorkerId(workerId)) {
-            throw new IllegalArgumentException("Not a valid worker id: " + workerId + ". " + SessionSpec.WORKER_ID_RULE);
-        }
-        return properties.jobsDir().resolve("sessions").resolve(workerId);
+        return properties.jobsDir().resolve("sessions").resolve(WorkerIds.checked(workerId));
     }
 
     /**

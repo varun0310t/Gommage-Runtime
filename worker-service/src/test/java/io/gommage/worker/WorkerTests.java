@@ -14,6 +14,8 @@ import io.gommage.common.messaging.Topics;
 import io.gommage.jobstore.Job;
 import io.gommage.jobstore.JobRepository;
 import io.gommage.sandbox.DockerSandboxRunner;
+import io.gommage.sandbox.WorkerIds;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -49,6 +51,9 @@ class WorkerTests {
     private static final String WORKER_ID = "test-worker";
     private static final Duration PATIENCE = Duration.ofSeconds(30);
 
+    /** Inside the project folder: Docker Desktop only mounts folders under the home directory. */
+    private static final Path JOBS_DIR = Path.of("build", "test-jobs").toAbsolutePath();
+
     @Autowired
     private JobRepository jobs;
 
@@ -70,8 +75,7 @@ class WorkerTests {
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry registry) {
         registry.add("gommage.worker.id", () -> WORKER_ID);
-        // Inside the project folder: Docker Desktop only mounts folders under the home directory.
-        registry.add("gommage.sandbox.jobs-dir", () -> Path.of("build", "test-jobs").toAbsolutePath().toString());
+        registry.add("gommage.sandbox.jobs-dir", JOBS_DIR::toString);
         // A language whose image does not exist, to see what a broken sandbox does to a job.
         registry.add("gommage.sandbox.languages.broken.image", () -> "gommage-no-such-image");
         registry.add("gommage.sandbox.languages.broken.file", () -> "main.txt");
@@ -327,6 +331,30 @@ class WorkerTests {
         // Finish them, so the next test does not wait for jobs that nobody runs.
         jobs.failAsLost(someoneElses.getId(), "another-worker", Instant.now());
         jobs.cancel(waiting.getId(), Instant.now());
+    }
+
+    @Test
+    void leftoversAreRemovedAlsoForAJobWhoseRowHasEnded() throws Exception {
+        // A job cancelled just as this worker died: the row says CANCELLED, but its container and
+        // its folder are still there. Only this worker's id leads to them.
+        Job job = jobs.save(python("import time\ntime.sleep(60)"));
+        jobs.claim(job.getId(), WORKER_ID, Instant.now());
+        jobs.cancel(job.getId(), Instant.now());
+        Path folder = Files.createDirectories(
+                JOBS_DIR.resolve("jobs").resolve(WORKER_ID).resolve(job.getId().toString()));
+        Files.writeString(folder.resolve("main.py"), job.getCode());
+        String container = docker.createContainerCmd("sandbox-python")
+                .withCmd("sleep", "60")
+                .withLabels(Map.of(DockerSandboxRunner.JOB_ID_LABEL, job.getId().toString(), WorkerIds.LABEL, WORKER_ID))
+                .exec()
+                .getId();
+        docker.startContainerCmd(container).exec();
+
+        assertThat(recovery.failLostJobs()).isZero();
+
+        assertThat(containersOf(job.getId())).isZero();
+        assertThat(folder).doesNotExist();
+        assertThat(statusOf(job.getId())).isEqualTo(JobStatus.CANCELLED);
     }
 
     @Test

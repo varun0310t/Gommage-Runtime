@@ -58,8 +58,9 @@ gommage:
     # How many execs may wait in line in one session while another runs. One more gets 429.
     max-waiting-execs: 4
   sandbox:
-    # Each job's code is written to <jobs-dir>/<job id>/ and that folder is mounted into the
-    # job's container. Docker Desktop can only mount folders it shares with its virtual machine,
+    # Each job's code is written to <jobs-dir>/jobs/<worker id>/<job id>/, and each session's to
+    # <jobs-dir>/sessions/<worker id>/<session id>/. That folder is mounted into the job's or the
+    # session's container. Docker Desktop can only mount folders it shares with its virtual machine,
     # which by default means the home directory, so the default is there. On a server running
     # plain Docker, set GOMMAGE_JOBS_DIR to a dedicated path such as /var/sandbox/jobs.
     jobs-dir: ${GOMMAGE_JOBS_DIR:${user.home}/.gommage/jobs}

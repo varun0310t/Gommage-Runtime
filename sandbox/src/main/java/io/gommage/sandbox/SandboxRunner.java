@@ -1,5 +1,6 @@
 package io.gommage.sandbox;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -15,6 +16,7 @@ public interface SandboxRunner {
      *
      * @throws SandboxException if the sandbox itself failed. Code that exits with an error, runs
      *     too long or uses too much memory is a normal result, not an exception.
+     * @throws IllegalArgumentException if the worker id breaks {@link WorkerIds#RULE}
      */
     default SandboxResult run(JobSpec spec) throws SandboxException {
         return run(spec, OutputListener.NONE);
@@ -36,8 +38,13 @@ public interface SandboxRunner {
     boolean kill(UUID jobId);
 
     /**
-     * Removes whatever a job left behind, for a job whose run was cut short, for example because
-     * the process running it was killed. Does nothing if there is nothing to remove.
+     * Removes every job container the given worker left behind, running or not, and all of that
+     * worker's job files, also those of jobs whose containers are gone already. For a worker
+     * starting up after it was stopped without warning, before it runs any job, when every job
+     * container and folder of that worker is a leftover.
+     *
+     * @return the ids of the jobs whose containers were removed
+     * @throws IllegalArgumentException if the worker id breaks {@link WorkerIds#RULE}
      */
-    void cleanUp(UUID jobId);
+    Set<UUID> removeLeftovers(String workerId);
 }

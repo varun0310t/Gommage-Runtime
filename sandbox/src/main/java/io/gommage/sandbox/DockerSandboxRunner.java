@@ -14,8 +14,10 @@ import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -29,10 +31,15 @@ import org.slf4j.LoggerFactory;
  * <p>The container gets no network, a read-only filesystem with a small writable /tmp, no Linux
  * capabilities, an unprivileged user, and limits on memory, CPU, processes and open files. The
  * job's code reaches it through a read-only mount of the job's folder at /job.
+ *
+ * <p>The folder is &lt;jobs-dir&gt;/jobs/&lt;worker id&gt;/&lt;job id&gt;, and the container carries the
+ * worker's id as a label. So a worker that starts again after a crash finds everything it left
+ * behind by its own id, even for a job whose row says it has ended, such as one cancelled just as
+ * the worker died.
  */
 public final class DockerSandboxRunner implements SandboxRunner {
 
-    /** Label on every job container, holding the job id. Lets leftovers be found and removed. */
+    /** Label on every job container, holding the job id. */
     public static final String JOB_ID_LABEL = "gommage.job-id";
 
     private static final Logger log = LoggerFactory.getLogger(DockerSandboxRunner.class);
@@ -62,7 +69,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
         if (language == null) {
             throw new SandboxException("No runtime is configured for language '" + spec.language() + "'");
         }
-        Path jobDir = jobDir(spec.jobId());
+        Path jobDir = workerDir(spec.workerId()).resolve(spec.jobId().toString());
         String containerId = null;
         AtomicBoolean cancelled = new AtomicBoolean();
         running.put(spec.jobId(), cancelled);
@@ -170,15 +177,30 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     @Override
-    public void cleanUp(UUID jobId) {
-        try {
-            for (Container container : containersOf(jobId)) {
-                removeContainer(container.getId());
+    public Set<UUID> removeLeftovers(String workerId) {
+        Path workerDir = workerDir(workerId);
+        Set<UUID> removed = new HashSet<>();
+        // Both labels: the worker's session containers carry its id too, and they are not this
+        // runner's to remove.
+        List<Container> containers = docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(List.of(WorkerIds.LABEL + "=" + workerId, JOB_ID_LABEL))
+                .exec();
+        for (Container container : containers) {
+            String label = container.getLabels() == null ? null : container.getLabels().get(JOB_ID_LABEL);
+            removeContainer(container.getId());
+            if (label == null) {
+                continue;
             }
-        } catch (RuntimeException e) {
-            log.warn("Could not look for leftover containers of job {}", jobId, e);
+            try {
+                removed.add(UUID.fromString(label));
+            } catch (IllegalArgumentException e) {
+                log.warn("Removed container {} with a job label that is not an id: {}", container.getId(), label);
+            }
         }
-        deleteJobDir(jobDir(jobId));
+        // All of them at once, so also the folders of jobs whose containers are gone already.
+        deleteJobDir(workerDir);
+        return removed;
     }
 
     private List<Container> containersOf(UUID jobId) {
@@ -188,8 +210,9 @@ public final class DockerSandboxRunner implements SandboxRunner {
                 .exec();
     }
 
-    private Path jobDir(UUID jobId) {
-        return properties.jobsDir().resolve(jobId.toString());
+    /** The folder that holds the job folders of one worker. */
+    private Path workerDir(String workerId) {
+        return properties.jobsDir().resolve("jobs").resolve(WorkerIds.checked(workerId));
     }
 
     /** Writes the code and the stdin text into the job's folder. */
@@ -207,7 +230,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
         return docker.createContainerCmd(language.image())
                 .withCmd(language.command())
                 .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
-                .withLabels(Map.of(JOB_ID_LABEL, spec.jobId().toString()))
+                .withLabels(Map.of(JOB_ID_LABEL, spec.jobId().toString(), WorkerIds.LABEL, spec.workerId()))
                 .withHostConfig(hostConfig)
                 .exec()
                 .getId();
