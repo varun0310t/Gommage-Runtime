@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
 import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
@@ -221,6 +222,33 @@ class DockerSandboxRunnerTests {
     }
 
     @Test
+    void aJobsContainerStopsItselfALittleAfterItsTimeLimitEvenWithoutItsWorker() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
+            try {
+                return runner.run(new JobSpec(jobId, WORKER, "python", "import time\ntime.sleep(60)", null, 500, 256, 30));
+            } catch (SandboxException e) {
+                throw new CompletionException(e);
+            }
+        });
+        String containerId = null;
+        while (containerId == null || !isRunning(containerId)) {
+            Thread.sleep(50);
+            containerId = containerIdOf(jobId);
+        }
+        try {
+            InspectContainerResponse container = docker.inspectContainerCmd(containerId).exec();
+            // 30 seconds for the job, then 10 more before its container stops by itself.
+            assertThat(container.getConfig().getCmd())
+                    .containsExactly("timeout", "-s", "KILL", "40", "sh", "-c", "exec python /job/main.py < /job/stdin");
+            assertThat(container.getHostConfig().getInit()).isTrue();
+        } finally {
+            runner.kill(jobId);
+            job.get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void killOfAJobThatIsNotRunningHereReturnsFalse() {
         assertThat(runner.kill(UUID.randomUUID())).isFalse();
     }
@@ -399,6 +427,22 @@ class DockerSandboxRunnerTests {
                 .withLabelFilter(Map.of(DockerSandboxRunner.JOB_ID_LABEL, jobId.toString()))
                 .exec()
                 .size();
+    }
+
+    /** The id of the job's container, or null while it has none. */
+    private static String containerIdOf(UUID jobId) {
+        return docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(Map.of(DockerSandboxRunner.JOB_ID_LABEL, jobId.toString()))
+                .exec()
+                .stream()
+                .map(Container::getId)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static boolean isRunning(String containerId) {
+        return Boolean.TRUE.equals(docker.inspectContainerCmd(containerId).exec().getState().getRunning());
     }
 
     /** Where the runner puts a job's folder. */

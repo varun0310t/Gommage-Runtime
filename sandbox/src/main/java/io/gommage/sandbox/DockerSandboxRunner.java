@@ -14,6 +14,7 @@ import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,9 @@ import org.slf4j.LoggerFactory;
  * <p>The container gets no network, a read-only filesystem with a small writable /tmp, no Linux
  * capabilities, an unprivileged user, and limits on memory, CPU, processes and open files. The
  * job's code reaches it through a read-only mount of the job's folder at /job.
+ *
+ * <p>The worker stops a job at its time limit. The job's command also runs under timeout, so its
+ * container stops by itself a little later, even when the worker that started it is gone.
  *
  * <p>The folder is &lt;jobs-dir&gt;/jobs/&lt;worker id&gt;/&lt;job id&gt;, and the container carries the
  * worker's id as a label. So a worker that starts again after a crash finds everything it left
@@ -51,6 +55,13 @@ public final class DockerSandboxRunner implements SandboxRunner {
 
     /** How long to wait, after the container has stopped, for the last of its output. */
     private static final int OUTPUT_DRAIN_SECONDS = 5;
+
+    /**
+     * How long after its time limit a job's container stops by itself, for when its worker is gone.
+     * Well after the worker's own stop: a job stopped this way exits with 137 too, so if it came
+     * first, a job that ran too long would be reported as out of memory.
+     */
+    private static final int SELF_STOP_AFTER_LIMIT_SECONDS = 10;
 
     private final DockerClient docker;
     private final SandboxProperties properties;
@@ -225,15 +236,29 @@ public final class DockerSandboxRunner implements SandboxRunner {
     private String createContainer(JobSpec spec, Language language, Path jobDir) {
         HostConfig hostConfig = ContainerRestrictions.hostConfig(properties, spec.cpuMillicores(), spec.memoryMb())
                 .withTmpFs(Map.of("/tmp", "rw,size=" + properties.tmpfsMb() + "m"))
-                .withBinds(new Bind(jobDir.toString(), new Volume("/job"), AccessMode.ro));
+                .withBinds(new Bind(jobDir.toString(), new Volume("/job"), AccessMode.ro))
+                // As for sessions: Docker's init runs as PID 1 and cleans up the processes that
+                // end, which a job's own code does not do. timeout and the job run under it.
+                .withInit(true);
 
         return docker.createContainerCmd(language.image())
-                .withCmd(language.command())
+                .withCmd(command(language, spec.timeoutSec()))
                 .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
                 .withLabels(Map.of(JOB_ID_LABEL, spec.jobId().toString(), WorkerIds.LABEL, spec.workerId()))
                 .withHostConfig(hostConfig)
                 .exec()
                 .getId();
+    }
+
+    /**
+     * timeout -s KILL &lt;time limit + {@value #SELF_STOP_AFTER_LIMIT_SECONDS}&gt; &lt;the language's
+     * command&gt;. timeout kills the command and everything it started.
+     */
+    private static List<String> command(Language language, int timeoutSec) {
+        List<String> command = new ArrayList<>(List.of(
+                "timeout", "-s", "KILL", Integer.toString(timeoutSec + SELF_STOP_AFTER_LIMIT_SECONDS)));
+        command.addAll(language.command());
+        return command;
     }
 
     private void kill(String containerId) {
