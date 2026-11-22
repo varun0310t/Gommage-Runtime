@@ -39,7 +39,9 @@ server:
 gommage:
   worker:
     # Names this worker in the jobs it claims. Must be different for every worker and stay the
-    # same when a worker restarts. Empty means the host name.
+    # same when a worker restarts. Empty means the host name. The worker's containers and folders
+    # carry it too, and a worker that starts removes everything of its id, so two workers with the
+    # same id would remove each other's jobs and sessions.
     id: ${GOMMAGE_WORKER_ID:}
     # How many jobs this worker runs at the same time.
     concurrency: 4
@@ -50,7 +52,8 @@ gommage:
     # for as long as it lives. 0 means this worker takes no sessions.
     max-sessions: 8
     # How often this worker tells the database it is still alive. The API counts a worker as gone
-    # after about three missed heartbeats.
+    # after about three missed heartbeats (gommage.workers.gone-after on the API), and then fails
+    # the jobs it was running and ends its sessions.
     heartbeat-every: 5s
     # How often this worker ends the sessions that are due: idle for their idle timeout, past their
     # maximum lifetime, or with a dead container. It also drops sessions the API has ended.

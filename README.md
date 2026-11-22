@@ -70,6 +70,12 @@ A job goes from `QUEUED` to `RUNNING` to one of `SUCCEEDED`, `FAILED` or `TIMED_
 
 A cancel is written to PostgreSQL by the API at once, then sent to every worker on `sandbox.job-control` so the one running the job stops its container.
 
+If a worker stops while it runs a job, the job ends as `FAILED` with `failureReason` `WORKER_LOST`, and clients watching it get `done`. The job is not run again; submit it again to retry it.
+
+- Every worker refreshes its row in the `workers` table every 5 seconds. Every 10 seconds the API fails the running jobs of the workers that have not refreshed theirs for 15 seconds, so a job fails within about 25 seconds of its worker's last heartbeat.
+- A worker that starts again before then fails the jobs it was running itself.
+- The worker stops a job at its time limit. Its container also stops by itself 10 seconds later, so a job cannot run on for good when its worker is gone. A worker that starts again removes the containers and files its jobs left behind.
+
 ## Sessions
 
 A job runs one piece of code in a new container that is removed afterwards. A session is a container that stays alive between commands, so an agent can work in steps: write a file, run it, look at the result, change it and run it again. Use a job for a single run, and a session when later code needs what earlier code left behind.
@@ -150,7 +156,10 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 - Sessions do not survive a worker restart. They end as `WORKER_LOST`.
 - Sessions and jobs share a worker's CPU, with nothing scheduling between them.
 - There are no endpoints to upload or download files. Files are written and read through execs.
-- A job whose worker never comes back still stays `RUNNING`.
+- A worker that never comes back leaves its jobs' stopped containers and their files on its machine. They use no CPU or memory.
+- A worker that is only slow, silent for more than 15 seconds and then back, has its jobs failed and its sessions ended anyway, and the results it sends late are dropped. The API cannot tell a slow worker from a dead one.
+- Only silent workers are caught. A job stuck on a worker that is still alive, such as in a Docker call that never returns, stays `RUNNING`.
+- The API compares heartbeat times with its own clock, so the clocks of the machines have to agree within a few seconds.
 
 ## Modules
 
