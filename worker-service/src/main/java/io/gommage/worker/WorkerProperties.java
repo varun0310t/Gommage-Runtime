@@ -1,6 +1,6 @@
 package io.gommage.worker;
 
-import io.gommage.sandbox.SessionSpec;
+import io.gommage.sandbox.WorkerIds;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -40,9 +40,8 @@ public record WorkerProperties(
             id = hostName();
         }
         // It also names this worker's folder on the host, so it is checked before anything uses it.
-        if (!SessionSpec.isValidWorkerId(id)) {
-            throw new IllegalArgumentException(
-                    "gommage.worker.id is not valid: " + id + ". " + SessionSpec.WORKER_ID_RULE);
+        if (!WorkerIds.isValid(id)) {
+            throw new IllegalArgumentException("gommage.worker.id is not valid: " + id + ". " + WorkerIds.RULE);
         }
         if (concurrency < 1) {
             throw new IllegalArgumentException("gommage.worker.concurrency must be at least 1, but was: " + concurrency);

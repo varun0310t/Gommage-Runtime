@@ -51,7 +51,7 @@ public interface SessionSandbox {
      * a worker starting up after it was stopped without warning.
      *
      * @return the ids of the sessions whose containers were removed
-     * @throws IllegalArgumentException if the worker id breaks {@link SessionSpec#WORKER_ID_RULE}
+     * @throws IllegalArgumentException if the worker id breaks {@link WorkerIds#RULE}
      */
     Set<UUID> removeLeftovers(String workerId);
 }

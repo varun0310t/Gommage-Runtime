@@ -9,9 +9,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * The gommage.sandbox settings in application.yaml.
  *
- * @param jobsDir the folder on the host that holds one sub-folder of code per job, and a
- *     "sessions" folder with one sub-folder per session. Docker mounts those sub-folders into the
- *     containers, so the path must be absolute.
+ * @param jobsDir the folder on the host that holds one sub-folder of code per job, at
+ *     jobs/&lt;worker id&gt;/&lt;job id&gt;, and one per session, at sessions/&lt;worker id&gt;/&lt;session id&gt;.
+ *     Docker mounts those sub-folders into the containers, so the path must be absolute.
  * @param dockerHost the Docker daemon to use, such as unix:///var/run/docker.sock. When not set,
  *     the DOCKER_HOST variable or the current Docker context decides, as for the docker command.
  * @param languages the languages jobs can be written in, by name

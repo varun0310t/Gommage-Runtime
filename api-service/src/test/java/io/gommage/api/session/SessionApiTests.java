@@ -55,7 +55,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
-@TestPropertySource(properties = "gommage.sessions.lost-worker-check-every=1s")
+@TestPropertySource(properties = "gommage.workers.lost-check-every=1s")
 class SessionApiTests {
 
     private static final String SESSIONS = "/api/v1/sessions";
@@ -320,7 +320,7 @@ class SessionApiTests {
         FakeWorker fake = worker("w1", 8);
         UUID first = createdSession();
         UUID second = createdSession();
-        // A worker that died: its last heartbeat is older than worker-gone-after.
+        // A worker that died: its last heartbeat is older than gommage.workers.gone-after.
         workers.heartbeat("w1", Instant.now().minusSeconds(20));
 
         MvcTestResult result = exec(first, SHELL);

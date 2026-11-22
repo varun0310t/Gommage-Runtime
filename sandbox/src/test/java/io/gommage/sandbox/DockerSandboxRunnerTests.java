@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.model.Container;
 import io.gommage.sandbox.SandboxProperties.Language;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.ByteArrayOutputStream;
@@ -34,6 +36,8 @@ class DockerSandboxRunnerTests {
      * under the home directory.
      */
     private static final Path JOBS_DIR = Path.of("build", "test-jobs").toAbsolutePath();
+
+    private static final String WORKER = "job-test-worker";
 
     private static final SandboxProperties PROPERTIES = new SandboxProperties(
             JOBS_DIR,
@@ -68,11 +72,7 @@ class DockerSandboxRunnerTests {
                         .exec())
                 .as("job containers still present")
                 .isEmpty();
-        if (Files.exists(JOBS_DIR)) {
-            try (Stream<Path> jobDirs = Files.list(JOBS_DIR)) {
-                assertThat(jobDirs).as("job folders still present").isEmpty();
-            }
-        }
+        assertThat(jobFolders()).as("job folders still present").isEmpty();
     }
 
     @Test
@@ -194,7 +194,7 @@ class DockerSandboxRunnerTests {
 
     @Test
     void anUnknownLanguageIsASandboxError() {
-        JobSpec spec = new JobSpec(UUID.randomUUID(), "cobol", "DISPLAY 'HI'.", null, 500, 256, 10);
+        JobSpec spec = new JobSpec(UUID.randomUUID(), WORKER, "cobol", "DISPLAY 'HI'.", null, 500, 256, 10);
 
         assertThatThrownBy(() -> runner.run(spec)).isInstanceOf(SandboxException.class);
     }
@@ -205,7 +205,7 @@ class DockerSandboxRunnerTests {
         CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
             try {
                 return runner.run(new JobSpec(
-                        jobId, "python", "import time\nprint('started')\ntime.sleep(60)", null, 500, 256, 60));
+                        jobId, WORKER, "python", "import time\nprint('started')\ntime.sleep(60)", null, 500, 256, 60));
             } catch (SandboxException e) {
                 throw new CompletionException(e);
             }
@@ -222,6 +222,33 @@ class DockerSandboxRunnerTests {
     }
 
     @Test
+    void aJobsContainerStopsItselfALittleAfterItsTimeLimitEvenWithoutItsWorker() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
+            try {
+                return runner.run(new JobSpec(jobId, WORKER, "python", "import time\ntime.sleep(60)", null, 500, 256, 30));
+            } catch (SandboxException e) {
+                throw new CompletionException(e);
+            }
+        });
+        String containerId = null;
+        while (containerId == null || !isRunning(containerId)) {
+            Thread.sleep(50);
+            containerId = containerIdOf(jobId);
+        }
+        try {
+            InspectContainerResponse container = docker.inspectContainerCmd(containerId).exec();
+            // 30 seconds for the job, then 10 more before its container stops by itself.
+            assertThat(container.getConfig().getCmd())
+                    .containsExactly("timeout", "-s", "KILL", "40", "sh", "-c", "exec python /job/main.py < /job/stdin");
+            assertThat(container.getHostConfig().getInit()).isTrue();
+        } finally {
+            runner.kill(jobId);
+            job.get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void killOfAJobThatIsNotRunningHereReturnsFalse() {
         assertThat(runner.kill(UUID.randomUUID())).isFalse();
     }
@@ -231,7 +258,7 @@ class DockerSandboxRunnerTests {
         UUID jobId = UUID.randomUUID();
         Thread job = new Thread(() -> {
             try {
-                runner.run(new JobSpec(jobId, "python", "import time\ntime.sleep(60)", null, 500, 256, 60));
+                runner.run(new JobSpec(jobId, WORKER, "python", "import time\ntime.sleep(60)", null, 500, 256, 60));
             } catch (SandboxException e) {
                 // expected: the thread is interrupted below
             }
@@ -246,31 +273,80 @@ class DockerSandboxRunnerTests {
 
         assertThat(job.isAlive()).isFalse();
         assertThat(containersOf(jobId)).isZero();
-        assertThat(JOBS_DIR.resolve(jobId.toString())).doesNotExist();
+        assertThat(jobFolder(WORKER, jobId)).doesNotExist();
     }
 
+    // ---- what a worker leaves behind -----------------------------------------------------------
+
     @Test
-    void cleanUpRemovesWhatAKilledProcessLeftBehind() throws Exception {
-        // What is left when the process running a job dies: a container and a folder of files.
+    void aJobsContainerAndFolderCarryTheIdOfItsWorker() throws Exception {
         UUID jobId = UUID.randomUUID();
-        Path jobDir = Files.createDirectories(JOBS_DIR.resolve(jobId.toString()));
-        Files.writeString(jobDir.resolve("main.py"), "print('never finished')");
-        String containerId = docker.createContainerCmd("sandbox-python")
-                .withCmd("sleep", "60")
-                .withLabels(Map.of(DockerSandboxRunner.JOB_ID_LABEL, jobId.toString()))
-                .exec()
-                .getId();
-        docker.startContainerCmd(containerId).exec();
-
-        runner.cleanUp(jobId);
-
-        assertThat(containersOf(jobId)).isZero();
-        assertThat(jobDir).doesNotExist();
+        CompletableFuture<SandboxResult> job = CompletableFuture.supplyAsync(() -> {
+            try {
+                return runner.run(new JobSpec(jobId, WORKER, "python", "import time\ntime.sleep(60)", null, 500, 256, 60));
+            } catch (SandboxException e) {
+                throw new CompletionException(e);
+            }
+        });
+        while (containersOf(jobId) == 0) {
+            Thread.sleep(50);
+        }
+        try {
+            Container container = docker.listContainersCmd()
+                    .withShowAll(true)
+                    .withLabelFilter(Map.of(DockerSandboxRunner.JOB_ID_LABEL, jobId.toString()))
+                    .exec()
+                    .getFirst();
+            assertThat(container.getLabels()).containsEntry(WorkerIds.LABEL, WORKER);
+            assertThat(jobFolder(WORKER, jobId).resolve("main.py")).isRegularFile();
+        } finally {
+            runner.kill(jobId);
+            job.get(15, TimeUnit.SECONDS);
+        }
     }
 
     @Test
-    void cleanUpOfAJobWithNothingLeftDoesNothing() {
-        runner.cleanUp(UUID.randomUUID());
+    void removeLeftoversRemovesEverythingOfThatWorkerAndNothingElse() throws Exception {
+        // What a worker that died leaves: a container that may still be running, and folders of
+        // files, also of jobs whose containers are gone already.
+        UUID mine = UUID.randomUUID();
+        leftoverContainer(Map.of(DockerSandboxRunner.JOB_ID_LABEL, mine.toString(), WorkerIds.LABEL, WORKER));
+        leftoverFolder(WORKER, mine);
+        UUID containerGone = UUID.randomUUID();
+        leftoverFolder(WORKER, containerGone);
+        // Another worker's job, and a session of this worker: neither is this runner's to remove.
+        UUID someoneElses = UUID.randomUUID();
+        leftoverContainer(Map.of(DockerSandboxRunner.JOB_ID_LABEL, someoneElses.toString(), WorkerIds.LABEL, "another-worker"));
+        leftoverFolder("another-worker", someoneElses);
+        String session = leftoverContainer(
+                Map.of(DockerSessionSandbox.SESSION_ID_LABEL, UUID.randomUUID().toString(), WorkerIds.LABEL, WORKER));
+        try {
+            assertThat(runner.removeLeftovers(WORKER)).containsExactly(mine);
+
+            assertThat(containersOf(mine)).isZero();
+            assertThat(containersOf(someoneElses)).isEqualTo(1);
+            assertThat(docker.inspectContainerCmd(session).exec().getState().getRunning()).isTrue();
+            assertThat(jobFolders()).containsExactly(jobFolder("another-worker", someoneElses));
+        } finally {
+            runner.removeLeftovers("another-worker");
+            docker.removeContainerCmd(session).withForce(true).exec();
+        }
+    }
+
+    @Test
+    void removeLeftoversOfAWorkerWithNothingLeftDoesNothing() {
+        assertThat(runner.removeLeftovers("nothing-left")).isEmpty();
+    }
+
+    @Test
+    void aWorkerIdThatIsNotAPlainNameIsRefused() {
+        JobSpec escaping = new JobSpec(UUID.randomUUID(), "../escape", "python", "print(1)", null, 500, 256, 10);
+
+        assertThatThrownBy(() -> runner.run(escaping)).isInstanceOf(IllegalArgumentException.class);
+        // ".." would make the worker's folder the jobs folder itself, with every worker's files in it.
+        assertThatThrownBy(() -> runner.removeLeftovers("..")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> runner.removeLeftovers("")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(JOBS_DIR.resolve("escape")).doesNotExist();
     }
 
     // ---- live output ---------------------------------------------------------------------------
@@ -353,6 +429,66 @@ class DockerSandboxRunnerTests {
                 .size();
     }
 
+    /** The id of the job's container, or null while it has none. */
+    private static String containerIdOf(UUID jobId) {
+        return docker.listContainersCmd()
+                .withShowAll(true)
+                .withLabelFilter(Map.of(DockerSandboxRunner.JOB_ID_LABEL, jobId.toString()))
+                .exec()
+                .stream()
+                .map(Container::getId)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static boolean isRunning(String containerId) {
+        return Boolean.TRUE.equals(docker.inspectContainerCmd(containerId).exec().getState().getRunning());
+    }
+
+    /** Where the runner puts a job's folder. */
+    private static Path jobFolder(String workerId, UUID jobId) {
+        return JOBS_DIR.resolve("jobs").resolve(workerId).resolve(jobId.toString());
+    }
+
+    /** Every job folder there is, of any worker. */
+    private static List<Path> jobFolders() throws IOException {
+        Path jobsDir = JOBS_DIR.resolve("jobs");
+        if (!Files.exists(jobsDir)) {
+            return List.of();
+        }
+        try (Stream<Path> paths = Files.walk(jobsDir)) {
+            return paths.filter(Files::isDirectory)
+                    .filter(path -> isUuid(path.getFileName().toString()))
+                    .toList();
+        }
+    }
+
+    private static boolean isUuid(String name) {
+        try {
+            UUID.fromString(name);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** A running container with the given labels, as a worker that died leaves it. */
+    private static String leftoverContainer(Map<String, String> labels) {
+        String containerId = docker.createContainerCmd("sandbox-python")
+                .withCmd("sleep", "60")
+                .withLabels(labels)
+                .exec()
+                .getId();
+        docker.startContainerCmd(containerId).exec();
+        return containerId;
+    }
+
+    /** A job folder with code in it, as a worker that died leaves it. */
+    private static void leftoverFolder(String workerId, UUID jobId) throws IOException {
+        Path dir = Files.createDirectories(jobFolder(workerId, jobId));
+        Files.writeString(dir.resolve("main.py"), "print('never finished')");
+    }
+
     private static SandboxResult run(String code) throws SandboxException {
         return run(spec(code, null, 256, 10));
     }
@@ -362,6 +498,6 @@ class DockerSandboxRunnerTests {
     }
 
     private static JobSpec spec(String code, String stdin, int memoryMb, int timeoutSec) {
-        return new JobSpec(UUID.randomUUID(), "python", code, stdin, 500, memoryMb, timeoutSec);
+        return new JobSpec(UUID.randomUUID(), WORKER, "python", code, stdin, 500, memoryMb, timeoutSec);
     }
 }

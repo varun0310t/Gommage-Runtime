@@ -16,8 +16,8 @@ import java.util.UUID;
 /**
  * One row of the jobs table. A job is created as QUEUED; every change after that is made by an
  * update query in {@link JobRepository} that checks the current status, so this class has no
- * setters. The table also has container_id and heartbeat_at columns, which are mapped when the
- * code that uses them exists.
+ * setters. The table also has a container_id column, which is mapped when the code that uses it
+ * exists.
  */
 @Entity
 @Table(name = "jobs")

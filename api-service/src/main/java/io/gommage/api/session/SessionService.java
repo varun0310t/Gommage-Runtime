@@ -1,5 +1,6 @@
 package io.gommage.api.session;
 
+import io.gommage.api.worker.WorkersProperties;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
 import io.gommage.common.session.SessionEndReason;
@@ -12,6 +13,7 @@ import io.gommage.jobstore.Worker;
 import io.gommage.jobstore.WorkerLoad;
 import io.gommage.jobstore.WorkerRepository;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
 import java.util.TreeSet;
@@ -39,13 +41,19 @@ public class SessionService {
     private final WorkerRepository workers;
     private final WorkerClient workerClient;
     private final SessionProperties properties;
+    private final Duration workerGoneAfter;
 
     public SessionService(
-            SessionRepository sessions, WorkerRepository workers, WorkerClient workerClient, SessionProperties properties) {
+            SessionRepository sessions,
+            WorkerRepository workers,
+            WorkerClient workerClient,
+            SessionProperties properties,
+            WorkersProperties workersProperties) {
         this.sessions = sessions;
         this.workers = workers;
         this.workerClient = workerClient;
         this.properties = properties;
+        this.workerGoneAfter = workersProperties.goneAfter();
     }
 
     /**
@@ -75,7 +83,7 @@ public class SessionService {
         int idleTimeoutSec = limit("limits.idleTimeoutSec", asked.idleTimeoutSec(), defaults.idleTimeoutSec(), max.idleTimeoutSec());
         int maxLifetimeSec = limit("limits.maxLifetimeSec", asked.maxLifetimeSec(), defaults.maxLifetimeSec(), max.maxLifetimeSec());
 
-        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(properties.workerGoneAfter())).stream()
+        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter)).stream()
                 .findFirst()
                 .orElseThrow(() -> new NoWorkerAvailableException(
                         "No worker has room for another session right now. Try again shortly."));
@@ -171,7 +179,7 @@ public class SessionService {
 
     /** The session's worker, if its heartbeat is recent. Otherwise the session ends as WORKER_LOST. */
     private Worker liveWorkerOf(Session session) {
-        Instant seenSince = Instant.now().minus(properties.workerGoneAfter());
+        Instant seenSince = Instant.now().minus(workerGoneAfter);
         Worker worker = workers.findById(session.getWorkerId()).orElse(null);
         if (worker == null || worker.getLastSeenAt().isBefore(seenSince)) {
             throw lost(session.getId());

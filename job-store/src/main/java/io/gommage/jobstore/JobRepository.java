@@ -36,6 +36,22 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     List<UUID> findIdsFinishedBefore(Collection<UUID> ids, Instant before);
 
     /**
+     * The RUNNING jobs whose worker counts as gone: it has sent no heartbeat since the given
+     * moment, or has no row in the workers table at all.
+     *
+     * <p>Only jobs claimed before that moment too. A worker writes its row before it takes any
+     * job, but when that write fails it only tries again at its next heartbeat, and its first
+     * jobs must not count as lost in the meantime.
+     */
+    @Query("""
+            select j.id as id, j.workerId as workerId
+            from Job j
+            where j.status = RUNNING and j.startedAt < :seenBefore
+              and not exists (select 1 from Worker w where w.id = j.workerId and w.lastSeenAt >= :seenBefore)
+            """)
+    List<LostJob> findLostRunning(Instant seenBefore);
+
+    /**
      * Takes a QUEUED job for running, in the name of one worker.
      *
      * @return 1 if this call took the job, 0 if it was not QUEUED any more
@@ -91,7 +107,8 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     int cancel(UUID id, Instant now);
 
     /**
-     * Fails a job that the given worker was running when that worker stopped.
+     * Fails a job whose worker stopped while running it. Called by that worker when it starts
+     * again, and by the API when the worker has sent no heartbeat for a while.
      *
      * @return 1 if the job was failed, 0 if it was not RUNNING for that worker any more
      */

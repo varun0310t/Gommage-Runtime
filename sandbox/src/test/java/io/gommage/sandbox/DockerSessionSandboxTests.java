@@ -319,6 +319,23 @@ class DockerSessionSandboxTests {
     }
 
     @Test
+    void removeLeftoversLeavesTheJobContainersOfThatWorkerAlone() {
+        // Job containers carry the worker's id too. The job runner removes those.
+        String job = docker.createContainerCmd("sandbox-python")
+                .withCmd("sleep", "60")
+                .withLabels(Map.of(DockerSandboxRunner.JOB_ID_LABEL, UUID.randomUUID().toString(), WorkerIds.LABEL, WORKER))
+                .exec()
+                .getId();
+        try {
+            assertThat(sandbox.removeLeftovers(WORKER)).isEmpty();
+
+            assertThat(docker.listContainersCmd().withShowAll(true).withIdFilter(List.of(job)).exec()).hasSize(1);
+        } finally {
+            docker.removeContainerCmd(job).withForce(true).exec();
+        }
+    }
+
+    @Test
     void removeLeftoversAlsoRemovesTheFolderOfASessionWhoseContainerIsGone() throws Exception {
         UUID session = UUID.randomUUID();
         started.add(session);

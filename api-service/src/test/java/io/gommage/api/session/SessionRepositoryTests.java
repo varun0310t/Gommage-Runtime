@@ -30,7 +30,7 @@ import org.springframework.test.context.TestPropertySource;
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
-@TestPropertySource(properties = "gommage.sessions.lost-worker-check-every=1h")
+@TestPropertySource(properties = "gommage.workers.lost-check-every=1h")
 class SessionRepositoryTests {
 
     private static final String URL = "http://localhost:8081";

@@ -70,6 +70,7 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
             SandboxResult result = sandbox.run(
                     new JobSpec(
                             jobId,
+                            workerId,
                             job.getLanguage(),
                             job.getCode(),
                             job.getStdin(),

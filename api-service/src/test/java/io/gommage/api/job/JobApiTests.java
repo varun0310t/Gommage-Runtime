@@ -31,6 +31,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.json.JsonMapper;
@@ -40,10 +41,14 @@ import tools.jackson.databind.json.JsonMapper;
  * Flyway migrations and the messages it sends. There is no worker here, so no job ever runs;
  * where a test needs a job that is running or finished, it writes that status to the database
  * the way a worker would. Running jobs is covered by the worker's own tests.
+ *
+ * <p>The API's lost-worker check is set to run only after an hour. The jobs these tests claim name
+ * a worker that has no row, so the check would fail them as WORKER_LOST.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
+@TestPropertySource(properties = "gommage.workers.lost-check-every=1h")
 class JobApiTests {
 
     private static final String JOBS = "/api/v1/jobs";
