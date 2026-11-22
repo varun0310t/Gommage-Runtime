@@ -26,8 +26,8 @@ import org.springframework.stereotype.Component;
  * </ul>
  *
  * <p>Both are found by this worker's id, which is why the id has to survive a restart. A worker
- * that never comes back leaves its jobs RUNNING; catching those needs a reaper planned for later.
- * Its sessions are ended by the API once its heartbeat stops.
+ * that stays away long enough has its jobs failed and its sessions ended by the API, once its
+ * heartbeat stops; what it left on this machine stays there until it starts again.
  *
  * <p>Runs once all beans exist, before the Kafka listeners and the web server start and before
  * this worker registers, so it cannot catch a job or session this run has just taken.

@@ -10,13 +10,15 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Keeps this worker's row in the workers table, so the API can find it and send it sessions.
+ * Keeps this worker's row in the workers table, so the API can find it and send it sessions, and
+ * knows that the jobs it is running are still being run.
  *
  * <p>The row says where this worker's internal HTTP port is, so it is written once that port is
  * open. After that a heartbeat refreshes it every few seconds; the API counts a worker whose row
- * has not been refreshed for about three heartbeats as gone. A heartbeat that fails, such as
- * while the database is down, is logged and tried again on the next one. Without a web server,
- * as in tests that do not start one, nothing is written at all.
+ * has not been refreshed for about three heartbeats as gone, ends its sessions and fails the jobs
+ * it was running. A heartbeat that fails, such as while the database is down, is logged and tried
+ * again on the next one. Without a web server, as in tests that do not start one, nothing is
+ * written at all, so an API would count this worker as gone.
  *
  * <p>The heartbeat runs at a fixed rate, so each one runs on a thread of its own. Spring runs
  * fixed-delay tasks on its one scheduler thread, where anything slow, such as a session check

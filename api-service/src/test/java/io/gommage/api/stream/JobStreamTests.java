@@ -41,11 +41,16 @@ import tools.jackson.databind.json.JsonMapper;
  * statuses to the database, as a worker would.
  *
  * <p>The check that looks after the streams runs far more often here than in production, so the
- * tests that depend on it do not have to wait long.
+ * tests that depend on it do not have to wait long. The lost-worker check runs only after an hour:
+ * the jobs these tests claim name a worker that has no row, so it would fail them as WORKER_LOST.
  */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
-        properties = {"gommage.stream.check-every=300ms", "gommage.stream.end-grace=1s"})
+        properties = {
+            "gommage.stream.check-every=300ms",
+            "gommage.stream.end-grace=1s",
+            "gommage.workers.lost-check-every=1h"
+        })
 @Import(TestcontainersConfiguration.class)
 class JobStreamTests {
 
