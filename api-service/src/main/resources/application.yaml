@@ -82,7 +82,10 @@ gommage:
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
     # an exec may take to answer, waiting in line included.
     max-waiting-execs: 4
-    # A worker whose last heartbeat is older than this counts as gone, and its sessions end as
-    # WORKER_LOST. Workers send one every 5 seconds.
-    worker-gone-after: 15s
-    lost-worker-check-every: 10s
+  workers:
+    # A worker whose last heartbeat is older than this counts as gone: its sessions end as
+    # WORKER_LOST, and no new session is placed on it. Workers send one every 5 seconds
+    # (gommage.worker.heartbeat-every), so this is about three missed heartbeats.
+    gone-after: 15s
+    # How often the API looks for the sessions of gone workers.
+    lost-check-every: 10s

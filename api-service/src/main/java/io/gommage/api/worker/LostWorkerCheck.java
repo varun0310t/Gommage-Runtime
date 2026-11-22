@@ -1,4 +1,4 @@
-package io.gommage.api.session;
+package io.gommage.api.worker;
 
 import io.gommage.jobstore.SessionRepository;
 import java.time.Instant;
@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Ends, as WORKER_LOST, the sessions whose worker has sent no heartbeat for worker-gone-after. That
+ * Ends, as WORKER_LOST, the sessions whose worker has sent no heartbeat for gone-after. That
  * worker died or cannot reach the database, and nobody else can reach its sessions. If it comes
  * back, its own check sees that the rows have ended and removes the containers.
  *
@@ -24,32 +24,32 @@ public class LostWorkerCheck {
     private static final Logger log = LoggerFactory.getLogger(LostWorkerCheck.class);
 
     private final SessionRepository sessions;
-    private final SessionProperties properties;
+    private final WorkersProperties properties;
 
-    public LostWorkerCheck(SessionRepository sessions, SessionProperties properties) {
+    public LostWorkerCheck(SessionRepository sessions, WorkersProperties properties) {
         this.sessions = sessions;
         this.properties = properties;
     }
 
     /** @return how many sessions were ended */
     @Scheduled(
-            fixedRateString = "${gommage.sessions.lost-worker-check-every}",
-            initialDelayString = "${gommage.sessions.lost-worker-check-every}")
+            fixedRateString = "${gommage.workers.lost-check-every}",
+            initialDelayString = "${gommage.workers.lost-check-every}")
     public int run() {
         Instant now = Instant.now();
         try {
-            int ended = sessions.endOnLostWorkers(now.minus(properties.workerGoneAfter()), now);
+            int ended = sessions.endOnLostWorkers(now.minus(properties.goneAfter()), now);
             if (ended > 0) {
                 log.warn(
                         "Ended {} session(s) as WORKER_LOST: their worker sent no heartbeat for {}",
                         ended,
-                        properties.workerGoneAfter());
+                        properties.goneAfter());
             }
             return ended;
         } catch (RuntimeException e) {
             log.warn(
                     "Could not look for the sessions of lost workers. Trying again in {}",
-                    properties.lostWorkerCheckEvery(),
+                    properties.lostCheckEvery(),
                     e);
             return 0;
         }
