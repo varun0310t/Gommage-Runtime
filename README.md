@@ -12,7 +12,7 @@ docker build -t sandbox-python images/python      # runtime image for Python job
 ./gradlew :worker-service:bootRun                 # a worker, which runs the jobs
 ```
 
-To run a second worker on the same machine, give it its own name: `GOMMAGE_WORKER_ID=worker-2 ./gradlew :worker-service:bootRun`.
+To run a second worker on the same machine, give it its own name and its own internal port (the first one uses 8081): `GOMMAGE_WORKER_ID=worker-2 GOMMAGE_WORKER_PORT=8082 ./gradlew :worker-service:bootRun`. See [A worker's internal port](#a-workers-internal-port) for workers on other machines.
 
 Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image.
 
@@ -70,12 +70,94 @@ A job goes from `QUEUED` to `RUNNING` to one of `SUCCEEDED`, `FAILED` or `TIMED_
 
 A cancel is written to PostgreSQL by the API at once, then sent to every worker on `sandbox.job-control` so the one running the job stops its container.
 
+## Sessions
+
+A job runs one piece of code in a new container that is removed afterwards. A session is a container that stays alive between commands, so an agent can work in steps: write a file, run it, look at the result, change it and run it again. Use a job for a single run, and a session when later code needs what earlier code left behind.
+
+Only files carry over. Each exec is a new process that starts in `/workspace`: the files it writes there are there for the next exec, but its variables are gone when it ends.
+
+```bash
+curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' \
+  -d '{"environment": "python", "limits": {"idleTimeoutSec": 300}}'
+# 201 {"id":"<session id>","status":"ACTIVE","environment":"python",
+#      "limits":{"cpuMillicores":500,"memoryMb":512,"idleTimeoutSec":300,"maxLifetimeSec":3600},
+#      "createdAt":"...","expiresAt":"...","lastUsedAt":"...","endedAt":null,"endReason":null}
+
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+  -d '{"language": "python", "code": "x = 42\nopen(\"notes.txt\", \"w\").write(\"hello\\n\")"}'
+# {"status":"SUCCEEDED","failureReason":null,"exitCode":0,"stdout":"","stderr":"","outputTruncated":false,"durationMs":72}
+
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+  -d '{"language": "shell", "code": "cat notes.txt"}'
+# {"status":"SUCCEEDED","exitCode":0,"stdout":"hello\n", ...}
+
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+  -d '{"language": "python", "code": "print(x)"}'
+# {"status":"FAILED","failureReason":"NON_ZERO_EXIT","exitCode":1,"stderr":"...NameError: name 'x' is not defined\n", ...}
+
+curl localhost:8080/api/v1/sessions/<session id>              # its status, and why it ended once it has
+curl -X DELETE localhost:8080/api/v1/sessions/<session id>    # 204: ends it and removes its container
+```
+
+- An exec answers once it has ended, with the same values as a job: `SUCCEEDED`; `FAILED` with `failureReason` `NON_ZERO_EXIT`, `OOM_KILLED` or `SANDBOX_ERROR`; or `TIMED_OUT`.
+- An exec takes `language` (`python` or `shell` in the `python` environment), `code`, and optionally `stdin` and `timeoutSec`.
+- Execs to one session run one at a time, in the order they came. An exec sent while another runs waits for its turn. With one running and 4 waiting, the next gets 429.
+- A process an exec starts in the background keeps running after the exec has answered, until the session ends.
+- A session container has the same restrictions as a job's: no network, a read-only filesystem apart from `/workspace` and `/tmp`, an unprivileged user, and limits on memory, CPU, processes and open files.
+
+### Limits
+
+| Setting | Default | Maximum |
+|---|---|---|
+| `limits.cpuMillicores` | 500 | 2000 |
+| `limits.memoryMb`, which also holds the files in `/workspace` (at most 64 MB of them) | 512 | 1024 |
+| `limits.idleTimeoutSec`: the session ends when no exec has run for this long | 600 | 600 |
+| `limits.maxLifetimeSec`: the session ends this long after it was created, busy or not | 3600 | 3600 |
+| An exec's `timeoutSec` | 10 | 60 |
+| An exec's `code` | | 64 KiB |
+
+### How a session ends
+
+A session goes from `STARTING` to `ACTIVE` to `ENDED`. Once it has ended, `endReason` says why, and an exec to it gets 409 with the same `endReason` in the body.
+
+| `endReason` | When |
+|---|---|
+| `CLOSED` | The client deleted it. |
+| `IDLE_TIMEOUT` | No exec ran for `idleTimeoutSec`. Its worker checks every 30 seconds, so it can take up to that much longer. |
+| `MAX_LIFETIME` | `maxLifetimeSec` has passed since it was created. Also checked every 30 seconds. |
+| `WORKER_LOST` | Its worker stopped, or has sent no heartbeat for 15 seconds. |
+| `START_FAILED` | Its container could not be started. The create answered 503. |
+| `CRASHED` | Its container stopped by itself. |
+
+The other errors: 400 for a request that breaks a rule, 404 for an unknown session, 409 for a session that is still starting, 429 for too many waiting execs, and 503 when no worker has room for a new session or the session's worker cannot be reached.
+
+### How a session travels
+
+1. Each worker has an internal HTTP port and a row in the `workers` table with its address. It refreshes the row every 5 seconds.
+2. On create, the API picks the live worker with the fewest sessions that has room for one more (8 per worker by default), stores the session as `STARTING` on it, asks that worker to start the container, and marks the session `ACTIVE`.
+3. An exec goes from the API to that worker over HTTP. The worker writes the code to a file and runs it in the container with `docker exec`.
+4. A session's container runs `sleep` for its lifetime plus a minute and then removes itself, so a worker that dies and never comes back cannot leave a container running for good. A worker that does come back removes its old containers when it starts.
+
+### A worker's internal port
+
+Only the API calls a worker's internal port; clients never do. The port has no authentication: anyone who can reach it can start sessions and run code in them. It listens on 127.0.0.1:8081 by default (`GOMMAGE_WORKER_ADDRESS`, `GOMMAGE_WORKER_PORT`). A worker on another machine than the API has to listen on its private network address, such as `GOMMAGE_WORKER_ADDRESS=10.0.0.5`, and tell the API where that is with `GOMMAGE_WORKER_URL=http://10.0.0.5:8081`. Never make the port reachable from outside a private network.
+
+### Known limits
+
+- An exec's output only arrives when the exec has ended. There is no live stream for execs yet.
+- If the client's connection drops during an exec, the exec still runs but its result is lost. Execs are not stored.
+- A single exec cannot be cancelled. Its time limit, at most 60 seconds, or deleting the session stops it.
+- Sessions do not survive a worker restart. They end as `WORKER_LOST`.
+- Sessions and jobs share a worker's CPU, with nothing scheduling between them.
+- There are no endpoints to upload or download files. Files are written and read through execs.
+- A job whose worker never comes back still stays `RUNNING`.
+
 ## Modules
 
 | Module | What it holds |
 |---|---|
-| `common` | Types shared by the services: job statuses and the Kafka messages |
-| `job-store` | The jobs table: its migrations, the `Job` entity and the status-change queries |
-| `sandbox` | Runs one job in a Docker container |
-| `api-service` | The REST API. Never runs code and never talks to Docker |
-| `worker-service` | Takes jobs from Kafka and runs them. Start as many as you need |
+| `common` | Types shared by the services: job and session statuses, the Kafka messages and the worker's session requests |
+| `job-store` | The jobs, sessions and workers tables: their migrations, entities and status-change queries |
+| `sandbox` | Runs one job, or a session's execs, in Docker containers |
+| `api-service` | The REST API. Places sessions on workers and passes their execs on. Never runs code and never talks to Docker |
+| `worker-service` | Takes jobs from Kafka and runs them, and holds sessions on its internal port. Start as many as you need |

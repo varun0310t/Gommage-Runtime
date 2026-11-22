@@ -73,12 +73,7 @@ class DockerSessionSandboxTests {
                         .exec())
                 .as("session containers still present")
                 .isEmpty();
-        Path sessionsDir = JOBS_DIR.resolve("sessions");
-        if (Files.exists(sessionsDir)) {
-            try (Stream<Path> dirs = Files.list(sessionsDir)) {
-                assertThat(dirs).as("session folders still present").isEmpty();
-            }
-        }
+        assertThat(sessionFolders()).as("session folders still present").isEmpty();
     }
 
     // ---- what carries over --------------------------------------------------------------------
@@ -320,7 +315,34 @@ class DockerSessionSandboxTests {
 
         assertThat(containersOf(mine)).isZero();
         assertThat(containersOf(someoneElses)).isEqualTo(1);
-        assertThat(JOBS_DIR.resolve("sessions").resolve(mine.toString())).doesNotExist();
+        assertThat(sessionFolders()).containsExactly(someoneElses.toString());
+    }
+
+    @Test
+    void removeLeftoversAlsoRemovesTheFolderOfASessionWhoseContainerIsGone() throws Exception {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+        String containerId = sandbox.start(new SessionSpec(session, WORKER, "python", 500, 128, 120));
+        // What a container that removed itself at the end of its lifetime, while its worker was
+        // down, leaves behind: the folder on the host, and nothing in Docker.
+        docker.removeContainerCmd(containerId).withForce(true).exec();
+
+        // The worker starts again, with a new sandbox that knows nothing of the session.
+        DockerSessionSandbox restarted = new DockerSessionSandbox(docker, PROPERTIES);
+
+        assertThat(restarted.removeLeftovers(WORKER)).isEmpty();
+        assertThat(sessionFolders()).isEmpty();
+    }
+
+    @Test
+    void aWorkerIdThatIsNotAPlainNameIsRefused() {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+
+        assertThatThrownBy(() -> sandbox.start(new SessionSpec(session, "../escape", "python", 500, 128, 60)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> sandbox.removeLeftovers("")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(containersOf(session)).isZero();
     }
 
     // ---- helpers ----------------------------------------------------------------------------
@@ -338,6 +360,29 @@ class DockerSessionSandboxTests {
 
     private static SandboxResult exec(UUID session, String kind, String code) throws SandboxException {
         return sandbox.exec(session, new ExecSpec(UUID.randomUUID(), kind, code, null, 10));
+    }
+
+    /** The names of the session folders on the host, wherever they are under the sessions folder. */
+    private static List<String> sessionFolders() throws IOException {
+        Path sessionsDir = JOBS_DIR.resolve("sessions");
+        if (!Files.exists(sessionsDir)) {
+            return List.of();
+        }
+        try (Stream<Path> paths = Files.walk(sessionsDir)) {
+            return paths.filter(Files::isDirectory)
+                    .map(path -> path.getFileName().toString())
+                    .filter(DockerSessionSandboxTests::isUuid)
+                    .toList();
+        }
+    }
+
+    private static boolean isUuid(String name) {
+        try {
+            UUID.fromString(name);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static int containersOf(UUID session) {

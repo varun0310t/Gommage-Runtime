@@ -13,6 +13,8 @@ import io.gommage.sandbox.SandboxProperties.Environment;
 import io.gommage.sandbox.SandboxProperties.ExecKind;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -22,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,7 +38,10 @@ import org.slf4j.LoggerFactory;
  *   <li>/workspace is a writable folder held in memory, the working directory of every exec. This
  *       is where files carry over from one exec to the next.
  *   <li>/exec is the session's folder on the host, mounted read-only. The code and stdin of each
- *       exec are written there before it runs, as for jobs.
+ *       exec are written there before it runs, as for jobs. The folder is
+ *       &lt;jobs-dir&gt;/sessions/&lt;worker id&gt;/&lt;session id&gt;: each worker has a folder of its own, so a
+ *       worker that starts again can remove everything it left behind, also the folders of
+ *       sessions whose containers have already removed themselves.
  *   <li>The container's main process is {@code sleep}, run under a small init process that
  *       cleans up finished background processes. When the sleep ends, the container stops and
  *       Docker removes it by itself. So a session's container cannot outlive its lifetime, even
@@ -78,7 +84,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
     /** The sessions this sandbox started and has not destroyed. */
     private final Map<UUID, Running> sessions = new ConcurrentHashMap<>();
 
-    private record Running(String containerId, String environmentName, Environment environment) {
+    private record Running(String containerId, String environmentName, Environment environment, Path dir) {
     }
 
     public DockerSessionSandbox(DockerClient docker, SandboxProperties properties) {
@@ -92,7 +98,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (environment == null) {
             throw new SandboxException("No session environment named '" + spec.environment() + "' is configured");
         }
-        Path dir = sessionDir(spec.sessionId());
+        Path dir = workerDir(spec.workerId()).resolve(spec.sessionId().toString());
         String containerId = null;
         try {
             HostFiles.createReadableDir(dir);
@@ -117,7 +123,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .exec()
                     .getId();
             docker.startContainerCmd(containerId).exec();
-            sessions.put(spec.sessionId(), new Running(containerId, spec.environment(), environment));
+            sessions.put(spec.sessionId(), new Running(containerId, spec.environment(), environment, dir));
             return containerId;
         } catch (NotFoundException e) {
             discard(containerId, dir);
@@ -142,7 +148,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
             throw new SandboxException(
                     "Environment '" + session.environmentName() + "' has no exec kind '" + spec.kind() + "'");
         }
-        Path dir = sessionDir(sessionId);
+        Path dir = session.dir();
         String codeFile = spec.execId() + "." + kind.extension();
         String stdinFile = spec.execId() + ".stdin";
         try {
@@ -271,7 +277,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
             } catch (RuntimeException e) {
                 log.warn("Could not look for containers of session {}", sessionId, e);
             }
-            HostFiles.deleteTree(sessionDir(sessionId));
+            deleteFolderOf(sessionId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -281,6 +287,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
     @Override
     public Set<UUID> removeLeftovers(String workerId) {
+        Path workerDir = workerDir(workerId);
         Set<UUID> removed = new HashSet<>();
         for (Container container : containers(Map.of(WORKER_ID_LABEL, workerId))) {
             String label = container.getLabels() == null ? null : container.getLabels().get(SESSION_ID_LABEL);
@@ -291,12 +298,14 @@ public final class DockerSessionSandbox implements SessionSandbox {
             try {
                 UUID sessionId = UUID.fromString(label);
                 sessions.remove(sessionId);
-                HostFiles.deleteTree(sessionDir(sessionId));
                 removed.add(sessionId);
             } catch (IllegalArgumentException e) {
                 log.warn("Removed container {} with a session label that is not an id: {}", container.getId(), label);
             }
         }
+        // All of them at once, so also the folders of sessions whose containers are gone already,
+        // such as one that removed itself at the end of its lifetime while this worker was down.
+        HostFiles.deleteTree(workerDir);
         return removed;
     }
 
@@ -304,8 +313,28 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return docker.listContainersCmd().withShowAll(true).withLabelFilter(labels).exec();
     }
 
-    private Path sessionDir(UUID sessionId) {
-        return properties.jobsDir().resolve("sessions").resolve(sessionId.toString());
+    /** The folder that holds the session folders of one worker. */
+    private Path workerDir(String workerId) {
+        if (!SessionSpec.isValidWorkerId(workerId)) {
+            throw new IllegalArgumentException("Not a valid worker id: " + workerId + ". " + SessionSpec.WORKER_ID_RULE);
+        }
+        return properties.jobsDir().resolve("sessions").resolve(workerId);
+    }
+
+    /**
+     * Deletes the session's folder, under whichever worker's folder it is. Session ids are unique,
+     * so there is at most one, and it can be found without knowing the worker.
+     */
+    private void deleteFolderOf(UUID sessionId) {
+        Path sessionsDir = properties.jobsDir().resolve("sessions");
+        if (!Files.isDirectory(sessionsDir)) {
+            return;
+        }
+        try (Stream<Path> workerDirs = Files.list(sessionsDir)) {
+            workerDirs.forEach(workerDir -> HostFiles.deleteTree(workerDir.resolve(sessionId.toString())));
+        } catch (IOException | UncheckedIOException e) {
+            log.warn("Could not look for the folder of session {}", sessionId, e);
+        }
     }
 
     /** Removes what a start that failed half way left behind. */

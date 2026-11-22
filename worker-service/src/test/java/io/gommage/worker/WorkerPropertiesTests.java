@@ -58,6 +58,17 @@ class WorkerPropertiesTests {
                 .hasMessageContaining("gommage.worker.max-waiting-execs");
     }
 
+    @Test
+    void anIdThatIsNotAPlainNameIsRefused() {
+        for (String id : new String[] {"../w1", "w1/x", ".hidden", "w 1", "w".repeat(65)}) {
+            assertThatThrownBy(() -> new WorkerProperties(id, 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 4))
+                    .as(id)
+                    .hasMessageContaining("gommage.worker.id");
+        }
+        assertThat(new WorkerProperties("worker-2.eu_1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 4).id())
+                .isEqualTo("worker-2.eu_1");
+    }
+
     private static WorkerProperties properties(String url, int maxSessions, Duration heartbeatEvery) {
         return new WorkerProperties("w1", 4, url, maxSessions, heartbeatEvery, THIRTY_SECONDS, 4);
     }

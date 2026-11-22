@@ -1,5 +1,6 @@
 package io.gommage.worker;
 
+import io.gommage.sandbox.SessionSpec;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -12,7 +13,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param id names this worker in the jobs it claims and in the workers table. Different for every
  *     worker, and the same again after a restart, which is how a worker finds the jobs and
- *     sessions it had when it died.
+ *     sessions it had when it died. It also names this worker's folder for session files, so it
+ *     must be a plain name: letters, digits, '.', '_' and '-', at most 64 characters.
  * @param concurrency how many jobs this worker runs at the same time
  * @param url how the API reaches this worker's internal HTTP port, such as http://10.0.0.5:8081.
  *     Null means http://localhost:&lt;the port this worker listens on&gt;.
@@ -36,6 +38,11 @@ public record WorkerProperties(
     public WorkerProperties {
         if (id == null || id.isBlank()) {
             id = hostName();
+        }
+        // It also names this worker's folder on the host, so it is checked before anything uses it.
+        if (!SessionSpec.isValidWorkerId(id)) {
+            throw new IllegalArgumentException(
+                    "gommage.worker.id is not valid: " + id + ". " + SessionSpec.WORKER_ID_RULE);
         }
         if (concurrency < 1) {
             throw new IllegalArgumentException("gommage.worker.concurrency must be at least 1, but was: " + concurrency);

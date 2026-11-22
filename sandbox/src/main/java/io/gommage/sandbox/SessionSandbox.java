@@ -46,10 +46,12 @@ public interface SessionSandbox {
     void destroy(UUID sessionId);
 
     /**
-     * Removes every session container the given worker left behind, running or not, with its
-     * files. For a worker starting up after it was stopped without warning.
+     * Removes every session container the given worker left behind, running or not, and all of
+     * that worker's session files, also those of sessions whose containers are gone already. For
+     * a worker starting up after it was stopped without warning.
      *
      * @return the ids of the sessions whose containers were removed
+     * @throws IllegalArgumentException if the worker id breaks {@link SessionSpec#WORKER_ID_RULE}
      */
     Set<UUID> removeLeftovers(String workerId);
 }
