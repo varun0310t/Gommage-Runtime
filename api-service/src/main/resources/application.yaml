@@ -29,14 +29,23 @@ spring:
         delivery.timeout.ms: 8000
   ai:
     mcp:
+    
       server:
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
+      
         # The MCP endpoint for AI agents, at /mcp. Stateless: every MCP request stands alone, so any
-        # API instance can answer it and a restart loses nothing.
+        # API instance can answer it and a restart loses nothing. request-timeout is left at its
+        # 20 s on purpose: in stateless mode it does not cut tool calls short, so run_code can wait
+        # for as long as gommage.mcp.max-wait says.
         protocol: stateless
         name: gommage
         version: 0.1.0
         # Sent to the agent when it connects, to tell it what the tools give it. The numbers are
-        # filled in from the gommage settings below, so they always match the real limits.
+        # filled in from the gommage settings below, so they always match the real limits. Keep the
+        # text in step with the tools in io.gommage.api.mcp.
         instructions: >-
           Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
           filesystem apart from /tmp (and /workspace in a session), and limits on memory, CPU and

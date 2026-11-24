@@ -161,6 +161,51 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 - Only silent workers are caught. A job stuck on a worker that is still alive, such as in a Docker call that never returns, stays `RUNNING`.
 - The API compares heartbeat times with its own clock, so the clocks of the machines have to agree within a few seconds.
 
+## Using it from an AI agent (MCP)
+
+The API also offers jobs and sessions as tools over [MCP](https://modelcontextprotocol.io), the protocol AI agents such as Claude Code use to find and call tools. The endpoint is `/mcp`, on the API's port. To add it to Claude Code:
+
+```bash
+claude mcp add --transport http gommage http://localhost:8080/mcp
+```
+
+The agent then has five tools:
+
+| Tool | What it does |
+|---|---|
+| `run_code` | Runs code once in a new sandbox, as `POST /api/v1/jobs` does, and answers when it has ended: `status`, `exitCode`, `stdout` and `stderr`. A run that has not ended after 50 seconds comes back with its `jobId` and its status so far. |
+| `get_job` | A job's status, and its result once it has ended. For a run that `run_code` stopped waiting for. |
+| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs and its limits. Every argument is optional: the environment is `python` unless the agent asks for another. |
+| `run_in_session` | Runs code in a session's `/workspace`, as an exec does, and answers when it has ended. |
+| `end_session` | Ends a session and removes its container. A session that has already ended stays as it is. |
+
+```
+run_code {"language": "python", "code": "print(2 + 2)"}
+→ {"jobId":"<job id>","status":"SUCCEEDED","exitCode":0,"stdout":"4\n","stderr":"","outputTruncated":false,"durationMs":126}
+```
+
+- The tools check their arguments with the same rules and limits as the REST API. A mistake comes back as a tool error with the API's message, such as `Unsupported language 'ruby'. Supported: [python]`, so the agent can fix its call and try again. A program that fails is not a tool error: the answer says `FAILED` and why.
+- When the agent connects, the server tells it what a sandbox is: no network, the folders it can write to, and the limits. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings.
+- Every MCP request stands alone, so any API instance can answer it and an API restart loses nothing. A plain JSON-RPC request works without a handshake first:
+
+```bash
+curl -X POST localhost:8080/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+       "params": {"name": "run_code", "arguments": {"language": "python", "code": "print(2 + 2)"}}}'
+```
+
+- A request from a web page gets 403, unless the page's origin is in `gommage.mcp.allowed-origins`, which is empty by default. A browser names the page in the `Origin` header, and without this check a page open in your browser could run code through a Gommage on localhost. Agents send no `Origin`, so they are not affected. To call `/mcp` from a page in a browser, add the page's origin, such as `http://localhost:6274` for the MCP Inspector's page.
+
+### Limits of the MCP endpoint
+
+- There is no authentication, as with the REST API: anyone who can reach port 8080 can run code through `/mcp`.
+- There is no live output. `run_code` answers once the job has ended, and stops waiting after 50 seconds.
+- `run_in_session` answers when the exec has ended, and an exec may first wait for the others in its session. That can take longer than the agent's client waits for a tool call. The exec still runs, but its answer is lost.
+- An argument a tool does not have is ignored, such as `timeout` instead of `timeoutSec`.
+- The server speaks MCP version 2025-11-25. The newer 2026-07-28 needs Spring AI 2.1, which needs Spring Boot 4.2.
+- The `Origin` check only stops web pages, not other programs. It is not authentication.
+- There are no tools for files. Files are written and read through code, as with the REST API.
+
 ## Modules
 
 | Module | What it holds |
@@ -168,5 +213,5 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 | `common` | Types shared by the services: job and session statuses, the Kafka messages and the worker's session requests |
 | `job-store` | The jobs, sessions and workers tables: their migrations, entities and status-change queries |
 | `sandbox` | Runs one job, or a session's execs, in Docker containers |
-| `api-service` | The REST API. Places sessions on workers and passes their execs on. Never runs code and never talks to Docker |
+| `api-service` | The REST API, and the MCP endpoint for agents. Places sessions on workers and passes their execs on. Never runs code and never talks to Docker |
 | `worker-service` | Takes jobs from Kafka and runs them, and holds sessions on its internal port. Start as many as you need |
