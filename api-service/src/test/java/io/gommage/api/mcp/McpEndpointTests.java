@@ -45,8 +45,11 @@ class McpEndpointTests {
 
             assertThat(server.serverInfo().name()).isEqualTo("gommage");
             assertThat(server.serverInfo().version()).isEqualTo("0.1.0");
-            assertThat(server.instructions()).contains("isolated sandboxes");
-            assertThat(client.listTools().tools()).isEmpty();
+            assertThat(server.instructions())
+                    .contains("isolated sandboxes")
+                    // The limits are filled in from the gommage.jobs settings.
+                    .contains("up to 60 seconds and 1024 MB")
+                    .doesNotContain("${");
         }
     }
 
@@ -55,8 +58,8 @@ class McpEndpointTests {
         HttpResponse<String> response = postToMcp(TOOLS_LIST, null);
 
         assertThat(response.statusCode()).isEqualTo(200);
-        List<Object> tools = JsonPath.read(response.body(), "$.result.tools");
-        assertThat(tools).isEmpty();
+        List<String> tools = JsonPath.read(response.body(), "$.result.tools[*].name");
+        assertThat(tools).contains("run_code", "get_job");
     }
 
     @Test
