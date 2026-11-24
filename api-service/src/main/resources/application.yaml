@@ -27,6 +27,19 @@ spring:
         max.block.ms: 5000
         request.timeout.ms: 5000
         delivery.timeout.ms: 8000
+  ai:
+    mcp:
+      server:
+        # The MCP endpoint for AI agents, at /mcp. Stateless: every MCP request stands alone, so any
+        # API instance can answer it and a restart loses nothing.
+        protocol: stateless
+        name: gommage
+        version: 0.1.0
+        # Sent to the agent when it connects, to tell it what the tools give it.
+        instructions: >-
+          Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
+          filesystem apart from /tmp (and /workspace in a session), and limits on memory, CPU and
+          processes.
 
 server:
   port: 8080
@@ -90,3 +103,8 @@ gommage:
     gone-after: 15s
     # How often the API looks for the sessions and running jobs of gone workers.
     lost-check-every: 10s
+  mcp:
+    # Web pages whose browser requests may reach /mcp, such as http://localhost:6274. Any other
+    # request that names an Origin gets 403, so a page cannot reach /mcp through DNS rebinding.
+    # Agents are not browsers and send no Origin, so they always get through.
+    allowed-origins: []

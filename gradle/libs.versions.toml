@@ -1,6 +1,8 @@
 [versions]
-spring-boot = "4.1.2"
+spring-boot = "4.1.3"
 docker-java = "3.7.1"
+# 2.0.x is the line built on Spring Boot 4.1. Spring AI 2.1 needs Spring Boot 4.2.
+spring-ai = "2.0.3"
 
 [libraries]
 # Versions of everything below come from the Spring Boot BOM.
@@ -28,6 +30,9 @@ junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 # Not in the Spring Boot BOM, so these carry their own version.
 docker-java-core = { module = "com.github.docker-java:docker-java-core", version.ref = "docker-java" }
 docker-java-transport = { module = "com.github.docker-java:docker-java-transport-zerodep", version.ref = "docker-java" }
+# Spring AI's own BOM sets the versions of its modules, such as the MCP server starter below.
+spring-ai-bom = { module = "org.springframework.ai:spring-ai-bom", version.ref = "spring-ai" }
+spring-ai-starter-mcp-server-webmvc = { module = "org.springframework.ai:spring-ai-starter-mcp-server-webmvc" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
