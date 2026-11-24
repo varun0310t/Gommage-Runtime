@@ -1,8 +1,15 @@
 package io.gommage.api.mcp;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.gommage.api.job.InvalidJobException;
 import io.gommage.api.job.JobNotFoundException;
 import io.gommage.api.messaging.QueueUnavailableException;
+import io.gommage.api.session.InvalidSessionException;
+import io.gommage.api.session.NoWorkerAvailableException;
+import io.gommage.api.session.SessionBusyException;
+import io.gommage.api.session.SessionEndedException;
+import io.gommage.api.session.SessionNotFoundException;
+import io.gommage.api.session.SessionStartingException;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
@@ -16,13 +23,14 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Builds what the tools answer with: JSON text, for the agent to read.
+ * Builds what the tools answer with: JSON text, for the agent to read. Null fields are left out, to
+ * keep the answer short: a job that has not ended has no exitCode, for one.
  *
- * <p>When a call goes wrong in a way the agent can fix, such as an unknown language or a job id
- * that does not exist, the answer is a tool error with the same message the REST API gives. Any
- * other exception is logged, and the agent gets a plain message only, because exception messages
- * can name hosts, ports and SQL. The MCP library would pass those messages on as they are, and
- * would not log them.
+ * <p>When a call goes wrong in a way the agent can fix, such as an unknown language or a session
+ * that has ended, the answer is a tool error with the same message the REST API gives. Any other
+ * exception is logged, and the agent gets a plain message only, because exception messages can name
+ * hosts, ports and SQL. The MCP library would pass those messages on as they are, and would not log
+ * them.
  */
 @Component
 class ToolResults {
@@ -33,7 +41,11 @@ class ToolResults {
     private final Validator validator;
 
     ToolResults(JsonMapper json, Validator validator) {
-        this.json = json;
+        // A copy of the application's mapper, so values are written as everywhere else, apart from
+        // the null fields.
+        this.json = json.rebuild()
+                .changeDefaultPropertyInclusion(inclusion -> inclusion.withValueInclusion(JsonInclude.Include.NON_NULL))
+                .build();
         this.validator = validator;
     }
 
@@ -44,8 +56,15 @@ class ToolResults {
                     .isError(false)
                     .addTextContent(json.writeValueAsString(work.get()))
                     .build();
-        } catch (InvalidArgumentsException | InvalidJobException | JobNotFoundException e) {
+        } catch (InvalidArgumentsException | InvalidJobException | JobNotFoundException | InvalidSessionException
+                | SessionNotFoundException | SessionStartingException | SessionBusyException
+                | NoWorkerAvailableException e) {
+            // Their messages are written for clients. A NoWorkerAvailableException keeps the
+            // worker's address in its cause, which is not sent.
             return error(e.getMessage());
+        } catch (SessionEndedException e) {
+            // The session's files went with it, so the agent has to start over in a new one.
+            return error(e.getMessage() + ". Its files are gone. Start a new session with start_session.");
         } catch (QueueUnavailableException e) {
             log.error("The job queue is unavailable", e);
             return error("The job queue is unavailable. Try again shortly.");

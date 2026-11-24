@@ -5,8 +5,9 @@ import static org.assertj.core.groups.Tuple.tuple;
 import static org.awaitility.Awaitility.await;
 
 import com.jayway.jsonpath.JsonPath;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
+import io.gommage.api.FakeWorker;
+import io.gommage.api.FakeWorker.Answer;
+import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.SessionEndReason;
@@ -17,17 +18,11 @@ import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.WorkerRepository;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,7 +40,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The public session endpoints against a real PostgreSQL, with fake workers: small HTTP servers
+ * The public session endpoints against a real PostgreSQL, with fake workers ({@link FakeWorker}): small HTTP servers
  * inside the test that answer the way a worker's internal port does and record what they were
  * sent. Each one has a row in the workers table, the way a real worker registers. Running real
  * sessions is covered by the worker's own tests.
@@ -59,12 +54,8 @@ import tools.jackson.databind.json.JsonMapper;
 class SessionApiTests {
 
     private static final String SESSIONS = "/api/v1/sessions";
-    private static final String CONTAINER = "fake-container";
     private static final String PYTHON = "{\"environment\": \"python\"}";
     private static final String SHELL = "{\"language\": \"shell\", \"code\": \"ls\"}";
-    private static final String SUCCEEDED = """
-            {"status": "SUCCEEDED", "failureReason": null, "exitCode": 0, "stdout": "", "stderr": "",
-             "outputTruncated": false, "durationMs": 5}""";
 
     @Autowired
     private MockMvcTester mvc;
@@ -110,7 +101,7 @@ class SessionApiTests {
         Session row = sessions.findById(id).orElseThrow();
         assertThat(row.getWorkerId()).isEqualTo("idle");
         assertThat(row.getStatus()).isEqualTo(SessionStatus.ACTIVE);
-        assertThat(row.getContainerId()).isEqualTo(CONTAINER);
+        assertThat(row.getContainerId()).isEqualTo(FakeWorker.CONTAINER);
 
         // Only the chosen worker was asked, with the session's id and the default limits.
         assertThat(busy.received()).isEmpty();
@@ -432,83 +423,6 @@ class SessionApiTests {
             return result.getResponse().getContentAsString();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
-        }
-    }
-
-    /** One request a fake worker was sent. */
-    record Received(String method, String path, String body) {
-    }
-
-    /** What a fake worker answers with. A null body is an empty answer. */
-    record Answer(int status, String body) {
-    }
-
-    /**
-     * A worker's internal port, faked with the JDK's HTTP server. Records every request. Answers a
-     * start with a container id, a delete with 204, and an exec with a SUCCEEDED result, unless the
-     * test sets another answer.
-     */
-    private static final class FakeWorker implements AutoCloseable {
-
-        private final HttpServer server;
-        private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
-        private final List<Received> received = new CopyOnWriteArrayList<>();
-        private boolean stopped;
-
-        volatile Answer startAnswer = new Answer(201, "{\"containerId\": \"" + CONTAINER + "\"}");
-        volatile Answer execAnswer = new Answer(200, SUCCEEDED);
-
-        FakeWorker() {
-            try {
-                server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-            server.createContext("/", this::answer);
-            server.setExecutor(threads);
-            server.start();
-        }
-
-        String url() {
-            return "http://127.0.0.1:" + server.getAddress().getPort();
-        }
-
-        List<Received> received() {
-            return received;
-        }
-
-        private void answer(HttpExchange exchange) throws IOException {
-            try {
-                String method = exchange.getRequestMethod();
-                String path = exchange.getRequestURI().getPath();
-                received.add(new Received(
-                        method, path, new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
-                Answer answer = switch (method) {
-                    case "DELETE" -> new Answer(204, null);
-                    case "POST" -> path.endsWith("/exec") ? execAnswer : startAnswer;
-                    default -> new Answer(405, null);
-                };
-                if (answer.body() == null) {
-                    exchange.sendResponseHeaders(answer.status(), -1);
-                    return;
-                }
-                byte[] body = answer.body().getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders()
-                        .set("Content-Type", answer.status() < 300 ? "application/json" : "application/problem+json");
-                exchange.sendResponseHeaders(answer.status(), body.length);
-                exchange.getResponseBody().write(body);
-            } finally {
-                exchange.close();
-            }
-        }
-
-        @Override
-        public synchronized void close() {
-            if (!stopped) {
-                stopped = true;
-                server.stop(0);
-                threads.close();
-            }
         }
     }
 }

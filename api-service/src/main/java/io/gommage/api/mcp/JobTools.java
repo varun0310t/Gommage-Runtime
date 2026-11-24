@@ -46,7 +46,8 @@ public class JobTools {
             description = """
                     Runs a program once, in a new sandbox, and answers when it has ended: its status, \
                     exitCode, stdout and stderr. status is SUCCEEDED, FAILED (failureReason says why), \
-                    TIMED_OUT or CANCELLED. Nothing is kept after the run. A run that has not ended in \
+                    TIMED_OUT or CANCELLED. Nothing is kept after the run: to keep files between runs, \
+                    use a session (start_session). A run that has not ended in \
                     time comes back with its jobId and status so far: call get_job with the jobId to \
                     get the result.""",
             annotations = @McpAnnotations(
