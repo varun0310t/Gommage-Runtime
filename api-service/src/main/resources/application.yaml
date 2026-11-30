@@ -27,6 +27,46 @@ spring:
         max.block.ms: 5000
         request.timeout.ms: 5000
         delivery.timeout.ms: 8000
+  ai:
+    mcp:
+    
+      server:
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
+      
+        # The MCP endpoint for AI agents, at /mcp. Stateless: every MCP request stands alone, so any
+        # API instance can answer it and a restart loses nothing. request-timeout is left at its
+        # 20 s on purpose: in stateless mode it does not cut tool calls short, so run_code can wait
+        # for as long as gommage.mcp.max-wait says.
+        protocol: stateless
+        name: gommage
+        version: 0.1.0
+        # Sent to the agent when it connects, to tell it what the tools give it. The numbers are
+        # filled in from the gommage settings below, so they always match the real limits. Keep the
+        # text in step with the tools in io.gommage.api.mcp.
+        instructions: >-
+          Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
+          filesystem apart from /tmp (and /workspace in a session), and limits on memory, CPU and
+          processes.
+
+          run_code runs a program once, in a new sandbox, and answers when it has ended. Nothing is
+          kept after the run. A run gets ${gommage.jobs.default-limits.timeout-sec} seconds and
+          ${gommage.jobs.default-limits.memory-mb} MB of memory unless it asks for more with
+          timeoutSec and memoryMb, up to ${gommage.jobs.max-limits.timeout-sec} seconds and
+          ${gommage.jobs.max-limits.memory-mb} MB. A run that has not ended after
+          ${gommage.mcp.max-wait} comes back with its jobId: call get_job with it for the result.
+
+          To keep files between runs, use a session. start_session starts one, run_in_session runs
+          code in its /workspace folder, where the files of earlier runs are, and end_session ends
+          it. A run in a session gets ${gommage.sessions.exec-timeout.default-sec} seconds unless it
+          asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. The files
+          in /workspace count against the session's memory. Unless start_session asks otherwise, a
+          session ends by itself after ${gommage.sessions.default-limits.idle-timeout-sec} seconds
+          without a run, or ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it
+          started, and its files go with it. Call end_session when done, so its place on the worker
+          is freed.
 
 server:
   port: 8080
@@ -90,3 +130,15 @@ gommage:
     gone-after: 15s
     # How often the API looks for the sessions and running jobs of gone workers.
     lost-check-every: 10s
+  mcp:
+    # How long run_code waits for its job to end. A job still running then comes back with its id
+    # and status so far, and the agent calls get_job for the result. This is under the 60 seconds
+    # that many MCP clients wait for a tool call, so the agent gets the id before its client gives
+    # up on the call.
+    max-wait: 50s
+    # How often run_code reads the job's row while it waits.
+    poll-every: 200ms
+    # Web pages whose browser requests may reach /mcp, such as http://localhost:6274. Any other
+    # request that names an Origin gets 403, so a page cannot reach /mcp through DNS rebinding.
+    # Agents are not browsers and send no Origin, so they always get through.
+    allowed-origins: []
