@@ -389,9 +389,9 @@ public final class DockerSessionSandbox implements SessionSandbox {
         try {
             long size = HostFiles.writeReadableFile(hostCopy, content, maxBytes);
             String target = WORKSPACE + "/" + relative;
-            // A hidden name in the same folder, so the rename stays within /workspace.
-            int slash = target.lastIndexOf('/');
-            String partial = target.substring(0, slash + 1) + "." + target.substring(slash + 1) + "." + uploadId + ".part";
+            // In the same folder, so the rename replaces the file in one step. Not made from the
+            // file's own name, which may already be as long as a name can be.
+            String partial = target.substring(0, target.lastIndexOf('/') + 1) + "." + uploadId + ".part";
             SandboxResult result = runCommand(
                     sessionId, COPY_TIMEOUT_SEC, "sh", "-c", WRITE_SCRIPT, "sh", target, partial, EXEC_DIR + "/" + hostCopy.getFileName());
             if (result.exitCode() == EXIT_CODE_SIGKILL) {

@@ -7,9 +7,13 @@ import io.gommage.common.session.ExecResult;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
+import io.gommage.common.session.WorkspaceFile;
+import io.gommage.common.session.WorkspaceListing;
+import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.sandbox.ExecSpec;
+import io.gommage.sandbox.FileTooLargeException;
 import io.gommage.sandbox.SandboxException;
 import io.gommage.sandbox.SandboxProperties;
 import io.gommage.sandbox.SandboxProperties.Environment;
@@ -17,8 +21,12 @@ import io.gommage.sandbox.SandboxResult;
 import io.gommage.sandbox.SessionGoneException;
 import io.gommage.sandbox.SessionSandbox;
 import io.gommage.sandbox.SessionSpec;
+import io.gommage.sandbox.WorkspaceFileNotFoundException;
 import io.gommage.worker.ResultStatus;
 import io.gommage.worker.WorkerProperties;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
@@ -43,12 +51,15 @@ import org.springframework.stereotype.Component;
  *
  * <p>The API owns the session's row: it inserts it as STARTING, marks it ACTIVE once this worker
  * has started the container, and ends it as CLOSED when the client deletes it. This worker writes
- * to the row in two cases only: the last time an exec ran, and the reason when it ends a session
- * itself (IDLE_TIMEOUT, MAX_LIFETIME, CRASHED, WORKER_LOST).
+ * to the row in two cases only: the last time the session was used, and the reason when it ends a
+ * session itself (IDLE_TIMEOUT, MAX_LIFETIME, CRASHED, WORKER_LOST).
  *
  * <p>Execs to one session wait in line and run one at a time, in the order they came. Execs to
  * different sessions run side by side. At most one exec runs and {@code max-waiting-execs} wait
  * per session; one more gets 429.
+ *
+ * <p>Listing, reading and writing the files in /workspace does not wait in that line, so a file
+ * can be read while an exec runs. Each counts as use of the session.
  *
  * <p>Every {@code session-check-every} a check ends the sessions that are past their maximum
  * lifetime, idle for their idle timeout, or whose container has died. It also drops the sessions
@@ -71,6 +82,7 @@ public class Sessions {
     private final String workerId;
     private final int maxSessions;
     private final int maxWaitingExecs;
+    private final long maxUploadBytes;
 
     /** The sessions whose container is running. */
     private final Map<UUID, Held> held = new ConcurrentHashMap<>();
@@ -95,6 +107,8 @@ public class Sessions {
         this.workerId = workerProperties.id();
         this.maxSessions = workerProperties.maxSessions();
         this.maxWaitingExecs = workerProperties.maxWaitingExecs();
+        // A larger file could never fit in /workspace.
+        this.maxUploadBytes = sandboxProperties.sessions().workspaceMb() * 1024L * 1024L;
     }
 
     // ---- starting ---------------------------------------------------------------------------
@@ -246,12 +260,7 @@ public class Sessions {
             throw new SessionEndedException(id, session.endReason());
         }
         session.used(Instant.now());
-        try {
-            sessionRows.touch(id, Instant.now());
-        } catch (RuntimeException e) {
-            // Only the API's view of the session goes stale. The idle check here uses its own time.
-            log.warn("Could not record the last use of session {}", id, e);
-        }
+        touchRow(id);
         ResultStatus status = ResultStatus.of(result);
         return new ExecResult(
                 status.status(),
@@ -284,6 +293,91 @@ public class Sessions {
             return new SessionEndedException(id, row.getEndReason());
         }
         return new NotHeldHereException(id);
+    }
+
+    private void touchRow(UUID id) {
+        try {
+            sessionRows.touch(id, Instant.now());
+        } catch (RuntimeException e) {
+            // Only the API's view of the session goes stale. The idle check here uses its own time.
+            log.warn("Could not record the last use of session {}", id, e);
+        }
+    }
+
+    // ---- files ------------------------------------------------------------------------------
+
+    public WorkspaceListing listFiles(UUID id) {
+        return onFiles(id, () -> sandbox.listFiles(id));
+    }
+
+    /** @throws MissingFileException if there is no file at the path */
+    public WorkspaceFile fileInfo(UUID id, String path) {
+        return onFiles(id, () -> sandbox.fileInfo(id, path));
+    }
+
+    /**
+     * Writes exactly as many bytes as the file had when {@link #fileInfo} looked, because that
+     * length has already gone to the client. A file that grew since is cut there.
+     *
+     * @throws IOException if the file got shorter since
+     */
+    public void readFile(UUID id, WorkspaceFile file, OutputStream target) throws IOException {
+        long read = onFiles(id, () -> sandbox.readFile(id, file.path(), new CappedOutputStream(target, file.size())));
+        if (read < file.size()) {
+            throw new IOException(file.path() + " got shorter while it was read");
+        }
+    }
+
+    /**
+     * Writes the stream to the file, creating its folders and replacing a file already there.
+     *
+     * @throws UploadTooLargeException if the stream is larger than all of /workspace, or does not
+     *     fit in the space left there
+     */
+    public WorkspaceFile writeFile(UUID id, String path, InputStream content) {
+        long size = onFiles(id, () -> sandbox.writeFile(id, path, content, maxUploadBytes));
+        return new WorkspaceFile(WorkspacePaths.normalize(path), WorkspaceFile.Type.FILE, size, Instant.now());
+    }
+
+    /**
+     * Runs one file operation on a session this worker holds, with the same 404 and 409 as an
+     * exec, and turns the sandbox's exceptions into this worker's.
+     */
+    private <T> T onFiles(UUID id, FileWork<T> work) {
+        Held session = held.get(id);
+        if (session == null) {
+            throw notHeldHere(id);
+        }
+        session.fileOps.incrementAndGet();
+        try {
+            if (session.endReason() != null) {
+                throw new SessionEndedException(id, session.endReason());
+            }
+            T result = work.run();
+            touchRow(id);
+            return result;
+        } catch (WorkspaceFileNotFoundException e) {
+            throw new MissingFileException(e.path(), e.getMessage());
+        } catch (FileTooLargeException e) {
+            throw new UploadTooLargeException(e.getMessage());
+        } catch (SandboxException e) {
+            if (e instanceof SessionGoneException && session.markEnded(SessionEndReason.CRASHED)) {
+                end(session, SessionEndReason.CRASHED);
+            }
+            if (session.endReason() != null) {
+                throw new SessionEndedException(id, session.endReason());
+            }
+            throw new FilesFailedException(id, e);
+        } finally {
+            // Before the count goes down, so the check never sees no use and an old last use.
+            session.used(Instant.now());
+            session.fileOps.decrementAndGet();
+        }
+    }
+
+    @FunctionalInterface
+    private interface FileWork<T> {
+        T run() throws SandboxException;
     }
 
     // ---- ending -----------------------------------------------------------------------------
@@ -349,7 +443,7 @@ public class Sessions {
         if (now.isAfter(session.expiresAt())) {
             return SessionEndReason.MAX_LIFETIME;
         }
-        if (session.execs.get() == 0 && now.isAfter(session.idleUntil())) {
+        if (session.execs.get() == 0 && session.fileOps.get() == 0 && now.isAfter(session.idleUntil())) {
             return SessionEndReason.IDLE_TIMEOUT;
         }
         if (!sandbox.isRunning(session.id())) {
@@ -444,6 +538,9 @@ public class Sessions {
 
         /** The execs running or waiting. */
         final AtomicInteger execs = new AtomicInteger();
+
+        /** The file operations running. A long download keeps the session from going idle. */
+        final AtomicInteger fileOps = new AtomicInteger();
 
         /** Why the session ended. Null while it has not. The first reason set stays. */
         private final AtomicReference<SessionEndReason> endReason = new AtomicReference<>();

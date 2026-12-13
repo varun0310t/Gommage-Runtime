@@ -527,6 +527,19 @@ class DockerSessionSandboxTests {
     }
 
     @Test
+    void aFileWithTheLongestNameAllowedCanBeUploaded() throws Exception {
+        UUID session = start();
+        String name = "n".repeat(255);
+
+        write(session, "data/" + name, "hello");
+
+        assertThat(read(session, "data/" + name)).isEqualTo("hello");
+        assertThat(sandbox.listFiles(session).files())
+                .extracting(WorkspaceFile::path)
+                .containsExactly("data", "data/" + name);
+    }
+
+    @Test
     void theHostCopyOfAnUploadIsRemovedOnceItIsInTheWorkspace() throws Exception {
         UUID session = start();
 

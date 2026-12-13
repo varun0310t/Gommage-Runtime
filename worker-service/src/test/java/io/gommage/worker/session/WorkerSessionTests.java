@@ -21,12 +21,15 @@ import io.gommage.sandbox.SessionSpec;
 import io.gommage.sandbox.WorkerIds;
 import io.gommage.worker.TestcontainersConfiguration;
 import io.gommage.worker.WorkerRecovery;
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandler;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +84,8 @@ class WorkerSessionTests {
                 () -> Path.of("build", "test-session-jobs").toAbsolutePath().toString());
         // An environment whose image does not exist, to see what a container that cannot start does.
         registry.add("gommage.sandbox.sessions.environments.broken.image", () -> "gommage-no-such-image");
+        // Small, so an upload that does not fit is quick to send.
+        registry.add("gommage.sandbox.sessions.workspace-mb", () -> 16);
     }
 
     @LocalServerPort
@@ -330,7 +336,120 @@ class WorkerSessionTests {
         assertThat(rows.findById(elsewhere).orElseThrow().getStatus()).isEqualTo(SessionStatus.STARTING);
     }
 
+    // ---- files ------------------------------------------------------------------------------
+
+    @Test
+    void filesGoInAndComeOutByteForByte() {
+        UUID id = placeAndStart();
+        Instant activatedAt = rows.findById(id).orElseThrow().getLastUsedAt();
+        byte[] content = new byte[3 * 1024 * 1024];
+        new Random(7).nextBytes(content);
+
+        HttpResponse<String> uploaded = upload(id, "data/my%20blob.bin", content);
+
+        assertThat(uploaded.statusCode()).as(uploaded.body()).isEqualTo(201);
+        assertThat((String) JsonPath.read(uploaded.body(), "$.path")).isEqualTo("data/my blob.bin");
+        assertThat(((Number) JsonPath.read(uploaded.body(), "$.size")).longValue()).isEqualTo(content.length);
+        assertThat(rows.findById(id).orElseThrow().getLastUsedAt()).isAfter(activatedAt);
+        assertThat(paths(id)).containsExactly("data", "data/my blob.bin");
+        assertThat(execOk(id, "shell", "wc -c < 'data/my blob.bin'").stdout().strip())
+                .isEqualTo(Integer.toString(content.length));
+
+        HttpResponse<byte[]> downloaded = download(id, "data/my%20blob.bin");
+
+        assertThat(downloaded.statusCode()).isEqualTo(200);
+        assertThat(downloaded.headers().firstValueAsLong("Content-Length")).hasValue(content.length);
+        assertThat(downloaded.body()).isEqualTo(content);
+    }
+
+    @Test
+    void aMissingFileGets404NamingItsPathAndTheSessionGoesOn() {
+        UUID id = placeAndStart();
+        execOk(id, "shell", "mkdir folder");
+
+        HttpResponse<byte[]> missing = download(id, "missing.txt");
+        assertThat(missing.statusCode()).isEqualTo(404);
+        assertThat((String) JsonPath.read(text(missing), "$.path")).isEqualTo("missing.txt");
+        assertThat(download(id, "folder").statusCode()).isEqualTo(404);
+
+        // A session this worker does not hold has no path in its 404.
+        HttpResponse<byte[]> notHeld = download(UUID.randomUUID(), "missing.txt");
+        assertThat(notHeld.statusCode()).isEqualTo(404);
+        assertThat(text(notHeld)).doesNotContain("\"path\"");
+
+        assertThat(sessions.holds(id)).isTrue();
+        assertThat(execOk(id, "shell", "echo still here").stdout()).isEqualTo("still here\n");
+    }
+
+    @Test
+    void uploadsThatCannotBeWrittenAreRefusedAndLeaveNothingBehind() {
+        UUID id = placeAndStart();
+        execOk(id, "shell", "mkdir data");
+
+        assertThat(upload(id, "data", "x".getBytes(StandardCharsets.UTF_8)).statusCode()).isEqualTo(400);
+        // Without a length up front, so the worker only finds out by reading.
+        assertThat(uploadStreamed(id, "big.bin", new byte[16 * 1024 * 1024 + 1]).statusCode()).isEqualTo(413);
+        assertThat(upload(id, "a.bin", new byte[10 * 1024 * 1024]).statusCode()).isEqualTo(201);
+        // Fits on its own, but not next to a.bin.
+        assertThat(upload(id, "b.bin", new byte[10 * 1024 * 1024]).statusCode()).isEqualTo(413);
+
+        assertThat(paths(id)).containsExactly("a.bin", "data");
+    }
+
+    @Test
+    void theFilesOfAnEndedSessionGet409WithTheReason() {
+        UUID id = placeAndStart();
+        rows.end(id, SessionEndReason.WORKER_LOST, Instant.now());
+        await().atMost(PATIENCE).until(() -> !sessions.holds(id));
+
+        HttpResponse<String> response = send(request("/internal/sessions/" + id + "/files").GET());
+
+        assertThat(response.statusCode()).isEqualTo(409);
+        assertThat((String) JsonPath.read(response.body(), "$.endReason")).isEqualTo("WORKER_LOST");
+    }
+
+    @Test
+    void aFileCanBeReadWhileAnExecRuns() throws Exception {
+        UUID id = placeAndStart();
+        execOk(id, "shell", "echo ready > log");
+        CompletableFuture<HttpResponse<String>> slow = execAsync(id, "sleep 5");
+        await().atMost(PATIENCE).pollInterval(Duration.ofMillis(20)).until(() -> sessions.execsInLine(id) == 1);
+
+        HttpResponse<byte[]> log = download(id, "log");
+
+        assertThat(text(log)).isEqualTo("ready\n");
+        assertThat(slow).isNotDone();
+        assertThat(slow.get(30, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------
+
+    private HttpResponse<String> upload(UUID id, String path, byte[] content) {
+        return send(request("/internal/sessions/" + id + "/files/" + path)
+                .header("Content-Type", "application/octet-stream")
+                .PUT(BodyPublishers.ofByteArray(content)));
+    }
+
+    /** Sent in chunks, with no Content-Length. */
+    private HttpResponse<String> uploadStreamed(UUID id, String path, byte[] content) {
+        return send(request("/internal/sessions/" + id + "/files/" + path)
+                .header("Content-Type", "application/octet-stream")
+                .PUT(BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(content))));
+    }
+
+    private HttpResponse<byte[]> download(UUID id, String path) {
+        return send(request("/internal/sessions/" + id + "/files/" + path).GET(), BodyHandlers.ofByteArray());
+    }
+
+    private List<String> paths(UUID id) {
+        HttpResponse<String> response = send(request("/internal/sessions/" + id + "/files").GET());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return JsonPath.read(response.body(), "$.files[*].path");
+    }
+
+    private static String text(HttpResponse<byte[]> response) {
+        return new String(response.body(), StandardCharsets.UTF_8);
+    }
 
     /** Inserts a session's row as the API does when it places one: STARTING on the given worker. */
     private UUID place(String environment, String workerId, int idleTimeoutSec, int maxLifetimeSec) {
@@ -402,8 +521,12 @@ class WorkerSessionTests {
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder request) {
+        return send(request, BodyHandlers.ofString());
+    }
+
+    private static <T> HttpResponse<T> send(HttpRequest.Builder request, BodyHandler<T> body) {
         try {
-            return HTTP.send(request.build(), BodyHandlers.ofString());
+            return HTTP.send(request.build(), body);
         } catch (Exception e) {
             throw new IllegalStateException("The request to the worker failed", e);
         }

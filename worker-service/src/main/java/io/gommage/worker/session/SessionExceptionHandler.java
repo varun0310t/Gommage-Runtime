@@ -1,5 +1,6 @@
 package io.gommage.worker.session;
 
+import io.gommage.common.session.InvalidWorkspacePathException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -52,6 +53,34 @@ class SessionExceptionHandler extends ResponseEntityExceptionHandler {
     /** The cause can name host paths and Docker internals, so it goes to the log only. */
     @ExceptionHandler(StartFailedException.class)
     ProblemDetail startFailed(StartFailedException ex) {
+        logger.error(ex.getMessage(), ex);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidWorkspacePathException.class)
+    ProblemDetail invalidPath(InvalidWorkspacePathException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    /**
+     * Names the path as "path". The API reads a 404 without it as this worker not holding the
+     * session, and ends the session as WORKER_LOST.
+     */
+    @ExceptionHandler(MissingFileException.class)
+    ProblemDetail missingFile(MissingFileException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+        problem.setProperty("path", ex.path());
+        return problem;
+    }
+
+    @ExceptionHandler(UploadTooLargeException.class)
+    ProblemDetail tooLarge(UploadTooLargeException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, ex.getMessage());
+    }
+
+    /** The cause can name host paths and Docker internals, so it goes to the log only. */
+    @ExceptionHandler(FilesFailedException.class)
+    ProblemDetail filesFailed(FilesFailedException ex) {
         logger.error(ex.getMessage(), ex);
         return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage());
     }
