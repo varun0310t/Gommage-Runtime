@@ -8,8 +8,11 @@ import io.gommage.api.session.InvalidSessionException;
 import io.gommage.api.session.NoWorkerAvailableException;
 import io.gommage.api.session.SessionBusyException;
 import io.gommage.api.session.SessionEndedException;
+import io.gommage.api.session.SessionFileNotFoundException;
 import io.gommage.api.session.SessionNotFoundException;
 import io.gommage.api.session.SessionStartingException;
+import io.gommage.api.session.UploadTooLargeException;
+import io.gommage.common.session.InvalidWorkspacePathException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -88,6 +91,21 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(NoWorkerAvailableException.class)
     ProblemDetail noWorkerAvailable(NoWorkerAvailableException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidWorkspacePathException.class)
+    ProblemDetail invalidWorkspacePath(InvalidWorkspacePathException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(SessionFileNotFoundException.class)
+    ProblemDetail sessionFileNotFound(SessionFileNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(UploadTooLargeException.class)
+    ProblemDetail uploadTooLarge(UploadTooLargeException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, ex.getMessage());
     }
 
     /** Adds an "errors" object, field name to message, so the client can see which field is wrong. */

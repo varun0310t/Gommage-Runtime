@@ -6,6 +6,12 @@ spring:
   threads:
     virtual:
       enabled: true
+  mvc:
+    formcontent:
+      filter:
+        # Off, so a file uploaded with a form's content type, as curl --data-binary sends, reaches
+        # the session as it was sent instead of being read as form fields and lost.
+        enabled: false
   datasource:
     # Defaults match docker-compose.yml. Override with environment variables elsewhere.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
@@ -68,8 +74,19 @@ spring:
           started, and its files go with it. Call end_session when done, so its place on the worker
           is freed.
 
+          A session's files can be looked at and moved without running code. list_files lists
+          them. get_file shows one: a small image or text file as it is, and any other file as a
+          link to download it from. start_session answers with filesUrl, the REST address of the
+          session's files: GET filesUrl/<path> downloads a file, and PUT filesUrl/<path> uploads
+          one of up to ${gommage.sessions.max-file-mb} MB, creating its folders, as
+          curl -T sales.csv <filesUrl>/data/sales.csv does. Download what you need before the
+          session ends.
+
 server:
   port: 8080
+  # Only this machine can reach the API unless GOMMAGE_API_ADDRESS names another address, such as
+  # 0.0.0.0 for every network: it has no authentication, and anyone who reaches it can run code.
+  address: ${GOMMAGE_API_ADDRESS:127.0.0.1}
 
 gommage:
   stream:
@@ -122,6 +139,9 @@ gommage:
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
     # an exec may take to answer, waiting in line included.
     max-waiting-execs: 4
+    # The largest file one upload may be. A worker also refuses a file that does not fit in what
+    # is left of the session's /workspace (gommage.sandbox.sessions.workspace-mb on the workers).
+    max-file-mb: 64
   workers:
     # A worker whose last heartbeat is older than this counts as gone: its sessions end and the
     # jobs it was running fail, both as WORKER_LOST, and no new session is placed on it. Workers

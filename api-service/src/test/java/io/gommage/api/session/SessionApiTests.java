@@ -1,6 +1,7 @@
 package io.gommage.api.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.groups.Tuple.tuple;
 import static org.awaitility.Awaitility.await;
 
@@ -16,12 +17,16 @@ import io.gommage.common.session.StartSessionRequest;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.WorkerRepository;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,12 +50,13 @@ import tools.jackson.databind.json.JsonMapper;
  * sent. Each one has a row in the workers table, the way a real worker registers. Running real
  * sessions is covered by the worker's own tests.
  *
- * <p>The lost-worker check runs every second here, so a test can wait for it.
+ * <p>The lost-worker check runs every second here, so a test can wait for it. An upload may be at
+ * most 1 MB.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
-@TestPropertySource(properties = "gommage.workers.lost-check-every=1s")
+@TestPropertySource(properties = {"gommage.workers.lost-check-every=1s", "gommage.sessions.max-file-mb=1"})
 class SessionApiTests {
 
     private static final String SESSIONS = "/api/v1/sessions";
@@ -68,6 +74,9 @@ class SessionApiTests {
 
     @Autowired
     private JsonMapper json;
+
+    @Autowired
+    private SessionService sessionService;
 
     private final List<FakeWorker> fakes = new ArrayList<>();
 
@@ -361,7 +370,176 @@ class SessionApiTests {
         assertThat(get(unknown)).hasStatus(HttpStatus.NOT_FOUND);
         assertThat(exec(unknown, SHELL)).hasStatus(HttpStatus.NOT_FOUND);
         assertThat(delete(unknown)).hasStatus(HttpStatus.NOT_FOUND);
+        assertThat(listFiles(unknown)).hasStatus(HttpStatus.NOT_FOUND);
+        assertThat(download(unknown, "notes.txt")).hasStatus(HttpStatus.NOT_FOUND);
         assertThat(mvc.get().uri(SESSIONS + "/not-a-uuid").exchange()).hasStatus(HttpStatus.BAD_REQUEST);
+    }
+
+    // ---- files ------------------------------------------------------------------------------
+
+    @Test
+    void theListingComesFromTheSessionsWorker() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        fake.files.put("data/sales.csv", "a,b\n".getBytes(StandardCharsets.UTF_8));
+
+        MvcTestResult result = listFiles(id);
+
+        assertThat(result).hasStatus(HttpStatus.OK);
+        assertThat(result).bodyJson().extractingPath("$.files[0].path").isEqualTo("data/sales.csv");
+        assertThat(result).bodyJson().extractingPath("$.files[0].size").isEqualTo(4);
+        assertThat(result).bodyJson().extractingPath("$.truncated").isEqualTo(false);
+        assertThat(fake.received().getLast().path()).isEqualTo("/internal/sessions/" + id + "/files");
+    }
+
+    @Test
+    void aDownloadComesBackByteForByteAsAnAttachment() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        byte[] png = new byte[100_000];
+        new Random(3).nextBytes(png);
+        fake.files.put("plots/my plot.png", png);
+
+        MvcTestResult result = download(id, "plots/my%20plot.png");
+
+        assertThat(result).hasStatus(HttpStatus.OK);
+        assertThat(result.getResponse().getContentType()).isEqualTo("image/png");
+        assertThat(result.getResponse().getContentLengthLong()).isEqualTo(png.length);
+        assertThat(result.getResponse().getHeader("Content-Disposition")).isEqualTo("attachment; filename=\"my plot.png\"");
+        assertThat(result.getResponse().getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(result.getResponse().getContentAsByteArray()).isEqualTo(png);
+        assertThat(fake.received().getLast().path()).isEqualTo("/internal/sessions/" + id + "/files/plots/my plot.png");
+    }
+
+    @Test
+    void anUploadReachesTheWorkerUnchanged() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        byte[] content = new byte[200_000];
+        new Random(5).nextBytes(content);
+
+        MvcTestResult result = upload(id, "data/in.bin", MediaType.APPLICATION_OCTET_STREAM, content);
+
+        assertThat(result).hasStatus(HttpStatus.CREATED);
+        assertThat(result).bodyJson().extractingPath("$.path").isEqualTo("data/in.bin");
+        assertThat(result).bodyJson().extractingPath("$.size").isEqualTo(content.length);
+        assertThat(fake.files.get("data/in.bin")).isEqualTo(content);
+    }
+
+    @Test
+    void anUploadSentWithAFormsContentTypeArrivesAsItWasSent() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        byte[] content = "a=1&b=2".getBytes(StandardCharsets.UTF_8);
+
+        assertThat(upload(id, "notes.txt", MediaType.APPLICATION_FORM_URLENCODED, content)).hasStatus(HttpStatus.CREATED);
+
+        assertThat(fake.files.get("notes.txt")).isEqualTo(content);
+    }
+
+    @Test
+    void aMissingFileIs404AndTheSessionGoesOn() {
+        worker("w1", 8);
+        UUID id = createdSession();
+
+        MvcTestResult result = download(id, "nope.txt");
+
+        assertThat(result).hasStatus(HttpStatus.NOT_FOUND);
+        assertThat(result).bodyJson().extractingPath("$.detail").isEqualTo("There is no file nope.txt in /workspace");
+        assertThat(sessions.findById(id).orElseThrow().getStatus()).isEqualTo(SessionStatus.ACTIVE);
+    }
+
+    @Test
+    void aWorkerThatNoLongerHoldsTheSessionEndsItAsWorkerLostForFilesToo() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        fake.fileAnswer = new Answer(404, "{\"status\": 404, \"detail\": \"Session is not held by this worker\"}");
+
+        MvcTestResult result = download(id, "notes.txt");
+
+        assertThat(result).hasStatus(HttpStatus.CONFLICT);
+        assertThat(result).bodyJson().extractingPath("$.endReason").isEqualTo("WORKER_LOST");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"data/../../etc/passwd", "/etc/passwd", "a/./..", ""})
+    void aPathThatBreaksTheRulesIs400AndTheWorkerIsNotAsked(String path) {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        int sent = fake.received().size();
+
+        assertThat(download(id, path)).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(upload(id, path, MediaType.APPLICATION_OCTET_STREAM, new byte[] {1})).hasStatus(HttpStatus.BAD_REQUEST);
+
+        assertThat(fake.received()).hasSize(sent);
+    }
+
+    @Test
+    void anUploadOverTheLimitIs413AndTheWorkerIsNotAsked() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        int sent = fake.received().size();
+
+        MvcTestResult result = upload(id, "big.bin", MediaType.APPLICATION_OCTET_STREAM, new byte[1024 * 1024 + 1]);
+
+        assertThat(result).hasStatus(HttpStatus.CONTENT_TOO_LARGE);
+        assertThat(result).bodyJson().extractingPath("$.detail")
+                .isEqualTo("The file is larger than 1 MB, the most one upload may be");
+        assertThat(fake.received()).hasSize(sent);
+    }
+
+    @Test
+    void anUploadOfUnknownLengthIsStoppedOnceItPassesTheLimit() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+
+        assertThatThrownBy(() -> sessionService.upload(
+                        id, "big.bin", -1, new ByteArrayInputStream(new byte[1024 * 1024 + 1])))
+                .isInstanceOf(UploadTooLargeException.class);
+
+        assertThat(fake.files).doesNotContainKey("big.bin");
+    }
+
+    @Test
+    void theWorkersRefusalsOfAFileArePassedOn() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        byte[] content = {1, 2, 3};
+
+        fake.fileAnswer = new Answer(413, """
+                {"status": 413, "detail": "The file does not fit in the space left in /workspace"}""");
+        MvcTestResult full = upload(id, "a.bin", MediaType.APPLICATION_OCTET_STREAM, content);
+        assertThat(full).hasStatus(HttpStatus.CONTENT_TOO_LARGE);
+        assertThat(full).bodyJson().extractingPath("$.detail").isEqualTo("The file does not fit in the space left in /workspace");
+
+        fake.fileAnswer = new Answer(400, """
+                {"status": 400, "detail": "data cannot be written: Is a directory"}""");
+        MvcTestResult folder = upload(id, "data", MediaType.APPLICATION_OCTET_STREAM, content);
+        assertThat(folder).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(folder).bodyJson().extractingPath("$.detail").isEqualTo("data cannot be written: Is a directory");
+
+        fake.close();
+        MvcTestResult unreachable = listFiles(id);
+        assertThat(unreachable).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(bodyOf(unreachable)).doesNotContain(fake.url());
+        assertThat(sessions.findById(id).orElseThrow().getStatus()).isEqualTo(SessionStatus.ACTIVE);
+    }
+
+    @Test
+    void theFilesOfAnEndedSessionGive409AndItsWorkerIsNotAsked() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        assertThat(delete(id)).hasStatus(HttpStatus.NO_CONTENT);
+        int sent = fake.received().size();
+
+        MvcTestResult listing = listFiles(id);
+        assertThat(listing).hasStatus(HttpStatus.CONFLICT);
+        assertThat(listing).bodyJson().extractingPath("$.endReason").isEqualTo("CLOSED");
+        assertThat(download(id, "notes.txt")).hasStatus(HttpStatus.CONFLICT);
+        assertThat(upload(id, "notes.txt", MediaType.APPLICATION_OCTET_STREAM, new byte[] {1}))
+                .hasStatus(HttpStatus.CONFLICT);
+
+        assertThat(fake.received()).hasSize(sent);
     }
 
     // ---- helpers ----------------------------------------------------------------------------
@@ -408,6 +586,19 @@ class SessionApiTests {
 
     private MvcTestResult delete(UUID id) {
         return mvc.delete().uri(SESSIONS + "/" + id).exchange();
+    }
+
+    private MvcTestResult listFiles(UUID id) {
+        return mvc.get().uri(SESSIONS + "/" + id + "/files").exchange();
+    }
+
+    /** @param path as it goes in the URL, so already encoded */
+    private MvcTestResult download(UUID id, String path) {
+        return mvc.get().uri(URI.create(SESSIONS + "/" + id + "/files/" + path)).exchange();
+    }
+
+    private MvcTestResult upload(UUID id, String path, MediaType type, byte[] content) {
+        return mvc.put().uri(URI.create(SESSIONS + "/" + id + "/files/" + path)).contentType(type).content(content).exchange();
     }
 
     private void assertSameJson(String actual, Object expected) {

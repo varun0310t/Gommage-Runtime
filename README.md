@@ -14,6 +14,8 @@ docker build -t sandbox-python images/python      # runtime image for Python job
 
 To run a second worker on the same machine, give it its own name and its own internal port (the first one uses 8081): `GOMMAGE_WORKER_ID=worker-2 GOMMAGE_WORKER_PORT=8082 ./gradlew :worker-service:bootRun`. See [A worker's internal port](#a-workers-internal-port) for workers on other machines.
 
+The API listens on 127.0.0.1 only, because it has no authentication and anyone who can reach it can run code. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network, and keep it behind a firewall.
+
 Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image.
 
 ## Running a job
@@ -111,25 +113,49 @@ curl -X DELETE localhost:8080/api/v1/sessions/<session id>    # 204: ends it and
 - A process an exec starts in the background keeps running after the exec has answered, until the session ends.
 - A session container has the same restrictions as a job's: no network, a read-only filesystem apart from `/workspace` and `/tmp`, an unprivileged user, and limits on memory, CPU, processes and open files.
 
+### Files in a session
+
+The files in a session's `/workspace` can be listed, downloaded and uploaded without running code. A path is relative to `/workspace`, such as `data/sales.csv`.
+
+```bash
+curl -T sales.csv localhost:8080/api/v1/sessions/<session id>/files/data/sales.csv
+# 201 {"path":"data/sales.csv","type":"FILE","size":32,"modifiedAt":"..."}
+
+curl localhost:8080/api/v1/sessions/<session id>/files
+# {"files":[{"path":"data","type":"FOLDER","size":60,"modifiedAt":"..."},
+#           {"path":"data/sales.csv","type":"FILE","size":32,"modifiedAt":"..."}],"truncated":false}
+
+curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png
+```
+
+- An upload is the raw request body. It creates the file's folders and replaces a file that is already there. It may be at most 64 MB (`gommage.sessions.max-file-mb`), and has to fit in what is left of the session's 64 MB of `/workspace`.
+- A download comes as an attachment, with its `Content-Length` and a content type from the file's name.
+- The listing has at most 1,000 entries, with `truncated: true` when there were more. `type` is `FILE`, `FOLDER`, `LINK` or `OTHER`.
+- In the URL, encode characters such as a space, `?`, `#` and `;` in a path, as `%20`, `%3F`, `%23` and `%3B`.
+- A file request does not wait for a running exec, so a file an exec is still writing is read as it is at that moment. Like an exec, a file request keeps the session from going idle.
+- Errors: 400 for a path that breaks the rules (absolute, with a `..` in it, or longer than 1,024 characters) or a folder in the way of an upload, 404 for a missing file or a folder, 409 for a session that has ended or is still starting, and 413 for an upload that is too large.
+- The files go when the session ends. Download what you need first.
+
 ### Limits
 
 | Setting | Default | Maximum |
 |---|---|---|
 | `limits.cpuMillicores` | 500 | 2000 |
 | `limits.memoryMb`, which also holds the files in `/workspace` (at most 64 MB of them) | 512 | 1024 |
-| `limits.idleTimeoutSec`: the session ends when no exec has run for this long | 600 | 600 |
+| `limits.idleTimeoutSec`: the session ends when no exec or file request has come for this long | 600 | 600 |
 | `limits.maxLifetimeSec`: the session ends this long after it was created, busy or not | 3600 | 3600 |
 | An exec's `timeoutSec` | 10 | 60 |
 | An exec's `code` | | 64 KiB |
+| One uploaded file | | 64 MB |
 
 ### How a session ends
 
-A session goes from `STARTING` to `ACTIVE` to `ENDED`. Once it has ended, `endReason` says why, and an exec to it gets 409 with the same `endReason` in the body.
+A session goes from `STARTING` to `ACTIVE` to `ENDED`. Once it has ended, `endReason` says why, and an exec or a file request to it gets 409 with the same `endReason` in the body.
 
 | `endReason` | When |
 |---|---|
 | `CLOSED` | The client deleted it. |
-| `IDLE_TIMEOUT` | No exec ran for `idleTimeoutSec`. Its worker checks every 30 seconds, so it can take up to that much longer. |
+| `IDLE_TIMEOUT` | No exec or file request came for `idleTimeoutSec`. Its worker checks every 30 seconds, so it can take up to that much longer. |
 | `MAX_LIFETIME` | `maxLifetimeSec` has passed since it was created. Also checked every 30 seconds. |
 | `WORKER_LOST` | Its worker stopped, or has sent no heartbeat for 15 seconds. |
 | `START_FAILED` | Its container could not be started. The create answered 503. |
@@ -142,7 +168,8 @@ The other errors: 400 for a request that breaks a rule, 404 for an unknown sessi
 1. Each worker has an internal HTTP port and a row in the `workers` table with its address. It refreshes the row every 5 seconds.
 2. On create, the API picks the live worker with the fewest sessions that has room for one more (8 per worker by default), stores the session as `STARTING` on it, asks that worker to start the container, and marks the session `ACTIVE`.
 3. An exec goes from the API to that worker over HTTP. The worker writes the code to a file and runs it in the container with `docker exec`.
-4. A session's container runs `sleep` for its lifetime plus a minute and then removes itself, so a worker that dies and never comes back cannot leave a container running for good. A worker that does come back removes its old containers when it starts.
+4. A file request goes to the worker the same way. The worker reads and writes the file inside the container with `docker exec`, as the container's unprivileged user, so a path can never reach the worker's own files. An upload is first written to a folder on the worker's machine that the container sees read-only, then copied into `/workspace`. `docker cp` cannot be used: `/workspace` is a `tmpfs`, which it does not see.
+5. A session's container runs `sleep` for its lifetime plus a minute and then removes itself, so a worker that dies and never comes back cannot leave a container running for good. A worker that does come back removes its old containers when it starts.
 
 ### A worker's internal port
 
@@ -155,7 +182,9 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 - A single exec cannot be cancelled. Its time limit, at most 60 seconds, or deleting the session stops it.
 - Sessions do not survive a worker restart. They end as `WORKER_LOST`.
 - Sessions and jobs share a worker's CPU, with nothing scheduling between them.
-- There are no endpoints to upload or download files. Files are written and read through execs.
+- A download cannot be resumed partway (there is no `Range`), and a folder cannot be downloaded in one go.
+- A download that fails partway can only be cut short, because its status has already gone out. `curl` then says it got fewer bytes than it was promised.
+- The file requests run GNU `find`, `stat`, `cp` and a few other tools in the container, so a session's image has to have them, as Debian-based images such as `python:3.14-slim` do. Alpine's BusyBox tools are not enough.
 - A worker that never comes back leaves its jobs' stopped containers and their files on its machine. They use no CPU or memory.
 - A worker that is only slow, silent for more than 15 seconds and then back, has its jobs failed and its sessions ended anyway, and the results it sends late are dropped. The API cannot tell a slow worker from a dead one.
 - Only silent workers are caught. A job stuck on a worker that is still alive, such as in a Docker call that never returns, stays `RUNNING`.
@@ -169,15 +198,17 @@ The API also offers jobs and sessions as tools over [MCP](https://modelcontextpr
 claude mcp add --transport http gommage http://localhost:8080/mcp
 ```
 
-The agent then has five tools:
+The agent then has seven tools:
 
 | Tool | What it does |
 |---|---|
 | `run_code` | Runs code once in a new sandbox, as `POST /api/v1/jobs` does, and answers when it has ended: `status`, `exitCode`, `stdout` and `stderr`. A run that has not ended after 50 seconds comes back with its `jobId` and its status so far. |
 | `get_job` | A job's status, and its result once it has ended. For a run that `run_code` stopped waiting for. |
-| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs and its limits. Every argument is optional: the environment is `python` unless the agent asks for another. |
+| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, its limits and its `filesUrl`. Every argument is optional: the environment is `python` unless the agent asks for another. |
 | `run_in_session` | Runs code in a session's `/workspace`, as an exec does, and answers when it has ended. |
 | `end_session` | Ends a session and removes its container. A session that has already ended stays as it is. |
+| `list_files` | Lists the files in a session's `/workspace`, as `GET /api/v1/sessions/{id}/files` does. |
+| `get_file` | Shows one file: a PNG, JPEG, GIF or WebP image of up to 1 MB as an image the model can look at, and a UTF-8 text file of up to 64 KB as its text. Any other file comes back as a link to download it from, with a `curl` command. |
 
 ```
 run_code {"language": "python", "code": "print(2 + 2)"}
@@ -185,6 +216,7 @@ run_code {"language": "python", "code": "print(2 + 2)"}
 ```
 
 - The tools check their arguments with the same rules and limits as the REST API. A mistake comes back as a tool error with the API's message, such as `Unsupported language 'ruby'. Supported: [python]`, so the agent can fix its call and try again. A program that fails is not a tool error: the answer says `FAILED` and why.
+- A file's bytes do not go through the model unless it should see them. `filesUrl`, such as `http://localhost:8080/api/v1/sessions/<id>/files`, is where the agent downloads and uploads files from its own shell: `curl -o plot.png <filesUrl>/plot.png` and `curl -T sales.csv <filesUrl>/data/sales.csv`.
 - When the agent connects, the server tells it what a sandbox is: no network, the folders it can write to, and the limits. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings.
 - Every MCP request stands alone, so any API instance can answer it and an API restart loses nothing. A plain JSON-RPC request works without a handshake first:
 
@@ -198,13 +230,14 @@ curl -X POST localhost:8080/mcp -H 'Content-Type: application/json' -H 'Accept: 
 
 ### Limits of the MCP endpoint
 
-- There is no authentication, as with the REST API: anyone who can reach port 8080 can run code through `/mcp`.
+- There is no authentication, as with the REST API: anyone who can reach port 8080 can run code through `/mcp`. By default only this machine can.
 - There is no live output. `run_code` answers once the job has ended, and stops waiting after 50 seconds.
 - `run_in_session` answers when the exec has ended, and an exec may first wait for the others in its session. That can take longer than the agent's client waits for a tool call. The exec still runs, but its answer is lost.
 - An argument a tool does not have is ignored, such as `timeout` instead of `timeoutSec`.
 - The server speaks MCP version 2025-11-25. The newer 2026-07-28 needs Spring AI 2.1, which needs Spring Boot 4.2.
 - The `Origin` check only stops web pages, not other programs. It is not authentication.
-- There are no tools for files. Files are written and read through code, as with the REST API.
+- There is no upload tool. An agent uploads through `filesUrl` with its own shell, and an agent without one can only write files through code.
+- `filesUrl` and the links of `get_file` use the host and port the agent called `/mcp` on. Behind a proxy that changes them, they point to the wrong place.
 
 ## Modules
 

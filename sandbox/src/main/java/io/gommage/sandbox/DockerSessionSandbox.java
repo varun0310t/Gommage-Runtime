@@ -9,14 +9,22 @@ import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
+import io.gommage.common.session.InvalidWorkspacePathException;
+import io.gommage.common.session.WorkspaceFile;
+import io.gommage.common.session.WorkspaceListing;
+import io.gommage.common.session.WorkspacePaths;
 import io.gommage.sandbox.SandboxProperties.Environment;
 import io.gommage.sandbox.SandboxProperties.ExecKind;
 import io.gommage.sandbox.SandboxResult.Outcome;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,14 +57,40 @@ import org.slf4j.LoggerFactory;
  *   <li>Every exec runs under {@code timeout}, so it is stopped inside the container at its time
  *       limit, together with everything it started.
  * </ul>
+ *
+ * <p>The files in /workspace are listed, read and written with {@code docker exec} too, as the
+ * container's user. {@code docker cp} cannot be used: /workspace is a tmpfs, and docker cp only
+ * sees the container's own filesystem underneath it. Working inside the container also means a
+ * path, or a link planted in /workspace, can only ever reach the container's own files.
  */
 public final class DockerSessionSandbox implements SessionSandbox {
 
     /** Label on every session container, holding the session id. The container has {@link WorkerIds#LABEL} too. */
     public static final String SESSION_ID_LABEL = "gommage.session-id";
 
-    private static final String WORKSPACE = "/workspace";
+    private static final String WORKSPACE = WorkspacePaths.WORKSPACE;
     private static final String EXEC_DIR = "/exec";
+
+    /**
+     * Time limits for the commands that work on files. Generous: /workspace is in memory and at
+     * most a few dozen MB. They are there for a file that never ends, such as a named pipe.
+     */
+    private static final int LIST_TIMEOUT_SEC = 30;
+    private static final int INFO_TIMEOUT_SEC = 10;
+    private static final int COPY_TIMEOUT_SEC = 120;
+
+    /**
+     * Writes an uploaded file into /workspace: $1 is where it goes, $2 a name next to it to copy
+     * it to first, $3 the upload in /exec. Renaming the copy over $1 replaces it in one step, so
+     * $1 is always either the old file or the whole new one, never half of the new one. A copy
+     * that fails, such as when /workspace is full, is removed again.
+     */
+    private static final String WRITE_SCRIPT = """
+            mkdir -p -- "$(dirname -- "$1")" || exit 1
+            cp -T -- "$3" "$2" && mv -fT -- "$2" "$1" && exit 0
+            rm -f -- "$2"
+            exit 1
+            """;
 
     /** What a process killed by SIGKILL exits with: 128 plus the signal number, 9. */
     private static final int EXIT_CODE_SIGKILL = 137;
@@ -136,10 +170,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
     @Override
     public SandboxResult exec(UUID sessionId, ExecSpec spec, OutputListener listener) throws SandboxException {
-        Running session = sessions.get(sessionId);
-        if (session == null) {
-            throw new SandboxException("Session " + sessionId + " is not running here");
-        }
+        Running session = running(sessionId);
         ExecKind kind = session.environment().execKinds().get(spec.kind());
         if (kind == null) {
             throw new SandboxException(
@@ -151,7 +182,12 @@ public final class DockerSessionSandbox implements SessionSandbox {
         try {
             HostFiles.writeReadableFile(dir.resolve(codeFile), spec.code());
             HostFiles.writeReadableFile(dir.resolve(stdinFile), spec.stdin() == null ? "" : spec.stdin());
-            return runExec(sessionId, session.containerId(), command(kind, codeFile, stdinFile, spec.timeoutSec()), spec, listener);
+            return runExec(
+                    sessionId,
+                    session.containerId(),
+                    command(kind, codeFile, stdinFile, spec.timeoutSec()),
+                    spec.timeoutSec(),
+                    listener);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SandboxException("Interrupted while running an exec in session " + sessionId, e);
@@ -182,8 +218,13 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return command.toArray(String[]::new);
     }
 
+    /**
+     * Runs the command in the container as the container's user, in /workspace, and waits for it
+     * to end. The command must stop itself at timeoutSec: if it is still running a little after,
+     * the whole session is ended.
+     */
     private SandboxResult runExec(
-            UUID sessionId, String containerId, String[] command, ExecSpec spec, OutputListener listener)
+            UUID sessionId, String containerId, String[] command, int timeoutSec, OutputListener listener)
             throws InterruptedException, SandboxException {
         String execId = docker.execCreateCmd(containerId)
                 .withCmd(command)
@@ -194,7 +235,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
                 .exec()
                 .getId();
         long startedAt = System.nanoTime();
-        long giveUpAt = startedAt + TimeUnit.SECONDS.toNanos(spec.timeoutSec() + STOP_GRACE_SECONDS);
+        long giveUpAt = startedAt + TimeUnit.SECONDS.toNanos(timeoutSec + STOP_GRACE_SECONDS);
         try (OutputCollector output = new OutputCollector(properties.outputLimitBytes(), listener)) {
             docker.execStartCmd(execId).withDetach(false).exec(output);
 
@@ -229,7 +270,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
             int exitCode = state.getExitCodeLong().intValue();
             Outcome outcome;
-            if (exitCode == EXIT_CODE_SIGKILL && durationMs >= spec.timeoutSec() * 1000L) {
+            if (exitCode == EXIT_CODE_SIGKILL && durationMs >= timeoutSec * 1000L) {
                 outcome = Outcome.TIMED_OUT;
             } else if (exitCode == EXIT_CODE_SIGKILL) {
                 // Killed before its time limit. Nothing but the kernel's out-of-memory killer
@@ -242,6 +283,228 @@ public final class DockerSessionSandbox implements SessionSandbox {
         } catch (IOException e) {
             throw new SandboxException("Could not close the output of an exec in session " + sessionId, e);
         }
+    }
+
+    // ---- files in /workspace ----------------------------------------------------------------
+
+    @Override
+    public WorkspaceListing listFiles(UUID sessionId) throws SandboxException {
+        // For each entry: its type, size, last change in seconds and path below /workspace. Each
+        // entry ends with NUL, the one character a path cannot hold, and the path comes last, so
+        // a name with a tab or a newline in it is still read whole. head stops find early in a
+        // workspace with very many files: one entry more than a listing holds shows there were more.
+        SandboxResult result = runCommand(sessionId, LIST_TIMEOUT_SEC, "sh", "-c",
+                "find " + WORKSPACE + " -mindepth 1 -printf '%y\\t%s\\t%T@\\t%P\\0' | head -z -n "
+                        + (WorkspaceListing.MAX_ENTRIES + 1));
+        if (result.exitCode() != 0) {
+            throw new SandboxException("Could not list the files of session " + sessionId + ": " + reason(result.stderr()));
+        }
+        // Only whole entries: the output limit can cut the last one off.
+        String output = result.stdout();
+        int end = output.lastIndexOf('\0');
+        List<WorkspaceFile> files = new ArrayList<>();
+        if (end >= 0) {
+            for (String entry : output.substring(0, end).split("\0")) {
+                String[] fields = entry.split("\t", 4);
+                files.add(new WorkspaceFile(fields[3], type(fields[0]), Long.parseLong(fields[1]), instant(fields[2])));
+            }
+        }
+        boolean truncated = files.size() > WorkspaceListing.MAX_ENTRIES || result.outputTruncated();
+        files.sort(Comparator.comparing(WorkspaceFile::path));
+        return new WorkspaceListing(files.subList(0, Math.min(files.size(), WorkspaceListing.MAX_ENTRIES)), truncated);
+    }
+
+    @Override
+    public WorkspaceFile fileInfo(UUID sessionId, String path) throws SandboxException {
+        String relative = WorkspacePaths.normalize(path);
+        // -L follows a link to what it points to, which is what reading the path reads.
+        SandboxResult result = runCommand(
+                sessionId, INFO_TIMEOUT_SEC, "stat", "-L", "-c", "%F\t%s\t%Y", "--", WORKSPACE + "/" + relative);
+        if (result.exitCode() != 0) {
+            throw new WorkspaceFileNotFoundException(relative, "There is no file " + relative + " in " + WORKSPACE);
+        }
+        String[] fields = result.stdout().strip().split("\t");
+        // "regular file", or "regular empty file" for one of no bytes.
+        if (!fields[0].startsWith("regular")) {
+            throw new WorkspaceFileNotFoundException(relative, relative + " is " + describe(fields[0]) + ", not a file");
+        }
+        return new WorkspaceFile(
+                relative, WorkspaceFile.Type.FILE, Long.parseLong(fields[1]), Instant.ofEpochSecond(Long.parseLong(fields[2])));
+    }
+
+    @Override
+    public long readFile(UUID sessionId, String path, OutputStream target) throws SandboxException {
+        String relative = WorkspacePaths.normalize(path);
+        Running session = running(sessionId);
+        try (ByteCopier copier = new ByteCopier(target)) {
+            String execId = docker.execCreateCmd(session.containerId())
+                    .withCmd(withTimeout(COPY_TIMEOUT_SEC, "cat", "--", WORKSPACE + "/" + relative))
+                    .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
+                    .withWorkingDir(WORKSPACE)
+                    .withAttachStdout(true)
+                    .withAttachStderr(true)
+                    .exec()
+                    .getId();
+            docker.execStartCmd(execId).withDetach(false).exec(copier);
+            // cat has no background processes to hold the output open, so it ends with cat.
+            if (!copier.awaitEnd(COPY_TIMEOUT_SEC + STOP_GRACE_SECONDS, TimeUnit.SECONDS)) {
+                throw new SandboxException("Reading " + relative + " in session " + sessionId + " did not end");
+            }
+            int exitCode = exitCodeOf(execId);
+            if (copier.writeFailure() != null) {
+                throw new SandboxException(
+                        "Could not pass on " + relative + " of session " + sessionId + ": " + copier.writeFailure().getMessage(),
+                        copier.writeFailure());
+            }
+            if (exitCode == EXIT_CODE_SIGKILL) {
+                throw new SandboxException(
+                        "Reading " + relative + " in session " + sessionId + " took longer than " + COPY_TIMEOUT_SEC + " seconds");
+            }
+            if (exitCode != 0) {
+                throw notReadable(relative, copier.stderr());
+            }
+            return copier.copied();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SandboxException("Interrupted while reading " + relative + " in session " + sessionId, e);
+        } catch (NotFoundException | ConflictException e) {
+            throw new SessionGoneException("The container of session " + sessionId + " is not running any more", e);
+        } catch (IOException | RuntimeException e) {
+            throw new SandboxException("Could not read " + relative + " in session " + sessionId + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The upload is first written to the session's folder on the host, which the container sees
+     * read-only at /exec, the same way an exec's code reaches it. Then it is copied into
+     * /workspace inside the container. So the container never gets a writable host folder, and no
+     * input has to be fed into a docker exec.
+     */
+    @Override
+    public long writeFile(UUID sessionId, String path, InputStream content, long maxBytes) throws SandboxException {
+        String relative = WorkspacePaths.normalize(path);
+        Running session = running(sessionId);
+        String uploadId = UUID.randomUUID().toString();
+        Path hostCopy = session.dir().resolve(uploadId + ".upload");
+        try {
+            long size = HostFiles.writeReadableFile(hostCopy, content, maxBytes);
+            String target = WORKSPACE + "/" + relative;
+            // In the same folder, so the rename replaces the file in one step. Not made from the
+            // file's own name, which may already be as long as a name can be.
+            String partial = target.substring(0, target.lastIndexOf('/') + 1) + "." + uploadId + ".part";
+            SandboxResult result = runCommand(
+                    sessionId, COPY_TIMEOUT_SEC, "sh", "-c", WRITE_SCRIPT, "sh", target, partial, EXEC_DIR + "/" + hostCopy.getFileName());
+            if (result.exitCode() == EXIT_CODE_SIGKILL) {
+                throw new SandboxException(
+                        "Writing " + relative + " in session " + sessionId + " took longer than " + COPY_TIMEOUT_SEC + " seconds");
+            }
+            if (result.exitCode() != 0 && result.stderr().contains("No space left on device")) {
+                throw new FileTooLargeException("The file does not fit in the space left in " + WORKSPACE);
+            }
+            if (result.exitCode() != 0) {
+                // Such as a folder already at that path, or a file where a folder of it should be.
+                throw new InvalidWorkspacePathException(relative + " cannot be written: " + reason(result.stderr()));
+            }
+            return size;
+        } catch (IOException e) {
+            throw new SandboxException("Could not take the upload for session " + sessionId + ": " + e.getMessage(), e);
+        } finally {
+            HostFiles.deleteFile(hostCopy);
+        }
+    }
+
+    private Running running(UUID sessionId) throws SandboxException {
+        Running session = sessions.get(sessionId);
+        if (session == null) {
+            throw new SandboxException("Session " + sessionId + " is not running here");
+        }
+        return session;
+    }
+
+    /** Runs a short command for the files of the session and returns how it ended. */
+    private SandboxResult runCommand(UUID sessionId, int timeoutSec, String... command) throws SandboxException {
+        Running session = running(sessionId);
+        try {
+            return runExec(sessionId, session.containerId(), withTimeout(timeoutSec, command), timeoutSec, OutputListener.NONE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SandboxException("Interrupted while working on the files of session " + sessionId, e);
+        } catch (NotFoundException | ConflictException e) {
+            throw new SessionGoneException("The container of session " + sessionId + " is not running any more", e);
+        } catch (RuntimeException e) {
+            throw new SandboxException("Could not work on the files of session " + sessionId + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** timeout -s KILL &lt;sec&gt; &lt;command...&gt;, so the command stops itself in time. */
+    private static String[] withTimeout(int timeoutSec, String... command) {
+        List<String> all = new ArrayList<>(List.of("timeout", "-s", "KILL", Integer.toString(timeoutSec)));
+        all.addAll(List.of(command));
+        return all.toArray(String[]::new);
+    }
+
+    /** The exit code of an exec whose output has ended. It can take Docker a moment to report it. */
+    private int exitCodeOf(String execId) throws InterruptedException, SandboxException {
+        long giveUpAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(STOP_GRACE_SECONDS);
+        while (true) {
+            InspectExecResponse state = docker.inspectExecCmd(execId).exec();
+            if (!Boolean.TRUE.equals(state.isRunning()) && state.getExitCodeLong() != null) {
+                return state.getExitCodeLong().intValue();
+            }
+            if (System.nanoTime() > giveUpAt) {
+                throw new SandboxException("Exec " + execId + " did not end after its output did");
+            }
+            Thread.sleep(POLL_MILLIS);
+        }
+    }
+
+    private static SandboxException notReadable(String relative, String stderr) {
+        if (stderr.contains("No such file or directory")) {
+            return new WorkspaceFileNotFoundException(relative, "There is no file " + relative + " in " + WORKSPACE);
+        }
+        if (stderr.contains("Is a directory")) {
+            return new WorkspaceFileNotFoundException(relative, relative + " is a folder, not a file");
+        }
+        return new WorkspaceFileNotFoundException(relative, relative + " cannot be read: " + reason(stderr));
+    }
+
+    /**
+     * The first line of a command's error output without the command's name, such as "cannot
+     * create directory '/workspace/a': File exists". It names paths inside the container only.
+     */
+    private static String reason(String stderr) {
+        String line = stderr.strip().lines().findFirst().orElse("unknown error");
+        int colon = line.indexOf(": ");
+        return colon >= 0 ? line.substring(colon + 2) : line;
+    }
+
+    /** find's one-letter type: f is a file, d a folder, l a link. */
+    private static WorkspaceFile.Type type(String letter) {
+        return switch (letter) {
+            case "f" -> WorkspaceFile.Type.FILE;
+            case "d" -> WorkspaceFile.Type.FOLDER;
+            case "l" -> WorkspaceFile.Type.LINK;
+            default -> WorkspaceFile.Type.OTHER;
+        };
+    }
+
+    /** find's time, seconds since 1970 with a fraction, such as 1764500000.1234567890. */
+    private static Instant instant(String secondsWithFraction) {
+        int dot = secondsWithFraction.indexOf('.');
+        if (dot < 0) {
+            return Instant.ofEpochSecond(Long.parseLong(secondsWithFraction));
+        }
+        String fraction = (secondsWithFraction.substring(dot + 1) + "000000000").substring(0, 9);
+        return Instant.ofEpochSecond(Long.parseLong(secondsWithFraction.substring(0, dot)), Long.parseLong(fraction));
+    }
+
+    /** stat's name for what is at a path, in the words of the error message. */
+    private static String describe(String statType) {
+        return switch (statType) {
+            case "directory" -> "a folder";
+            case "fifo" -> "a named pipe";
+            default -> "a " + statType;
+        };
     }
 
     @Override

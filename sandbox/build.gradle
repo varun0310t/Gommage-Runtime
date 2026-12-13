@@ -5,6 +5,8 @@ plugins {
 dependencies {
     // For @ConfigurationProperties and @Configuration, so a service can import this module's setup.
     api libs.spring.boot
+    // The path rules and file records for a session's /workspace, which the API shares.
+    api project(':common')
     implementation libs.docker.java.core
     implementation libs.docker.java.transport
     implementation libs.slf4j.api

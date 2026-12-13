@@ -11,12 +11,14 @@ import java.util.UUID;
  * What start_session and end_session answer with.
  *
  * <p>A session that has not ended comes with what the agent needs to use it: the languages
- * run_in_session takes in it, its limits, and when it ends at the latest. An ended session comes
- * with only its id, its status and why it ended. Fields that do not apply are null, and are left
- * out of the answer.
+ * run_in_session takes in it, its limits, when it ends at the latest, and where its files are. An
+ * ended session comes with only its id, its status and why it ended. Fields that do not apply are
+ * null, and are left out of the answer.
  *
  * @param languages the languages run_in_session takes in this session, such as python and shell
  * @param expiresAt when the session ends at the latest, after maxLifetimeSec
+ * @param filesUrl the REST address of the session's files: GET it for the listing, GET or PUT
+ *     filesUrl/path to download or upload one file
  */
 public record SessionResult(
         UUID sessionId,
@@ -28,12 +30,13 @@ public record SessionResult(
         Integer idleTimeoutSec,
         Integer maxLifetimeSec,
         Instant expiresAt,
+        String filesUrl,
         SessionEndReason endReason) {
 
-    static SessionResult of(Session session, Set<String> languages) {
+    static SessionResult of(Session session, Set<String> languages, String filesUrl) {
         if (session.getStatus().isFinal()) {
             return new SessionResult(session.getId(), session.getStatus(), null, null, null, null, null, null, null,
-                    session.getEndReason());
+                    null, session.getEndReason());
         }
         return new SessionResult(
                 session.getId(),
@@ -45,6 +48,7 @@ public record SessionResult(
                 session.getIdleTimeoutSec(),
                 session.getMaxLifetimeSec(),
                 session.expiresAt(),
+                filesUrl,
                 null);
     }
 }

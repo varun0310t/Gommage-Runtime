@@ -8,11 +8,16 @@ import io.gommage.api.session.InvalidSessionException;
 import io.gommage.api.session.NoWorkerAvailableException;
 import io.gommage.api.session.SessionBusyException;
 import io.gommage.api.session.SessionEndedException;
+import io.gommage.api.session.SessionFileNotFoundException;
 import io.gommage.api.session.SessionNotFoundException;
 import io.gommage.api.session.SessionStartingException;
+import io.gommage.common.session.InvalidWorkspacePathException;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpSchema.Content;
+import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -51,14 +56,16 @@ class ToolResults {
 
     /** Does a tool's work and answers with what it returns, as JSON, or with a tool error. */
     CallToolResult answer(Supplier<?> work) {
+        return contents(() -> List.of(TextContent.builder(json.writeValueAsString(work.get())).build()));
+    }
+
+    /** Does a tool's work and answers with the contents it returns, or with a tool error. */
+    CallToolResult contents(Supplier<List<Content>> work) {
         try {
-            return CallToolResult.builder()
-                    .isError(false)
-                    .addTextContent(json.writeValueAsString(work.get()))
-                    .build();
+            return CallToolResult.builder().isError(false).content(work.get()).build();
         } catch (InvalidArgumentsException | InvalidJobException | JobNotFoundException | InvalidSessionException
                 | SessionNotFoundException | SessionStartingException | SessionBusyException
-                | NoWorkerAvailableException e) {
+                | NoWorkerAvailableException | InvalidWorkspacePathException | SessionFileNotFoundException e) {
             // Their messages are written for clients. A NoWorkerAvailableException keeps the
             // worker's address in its cause, which is not sent.
             return error(e.getMessage());

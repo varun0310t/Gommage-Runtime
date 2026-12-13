@@ -12,12 +12,14 @@ public class WorkerCallException extends RuntimeException {
     private final int status;
     private final String detail;
     private final SessionEndReason endReason;
+    private final String path;
 
-    WorkerCallException(int status, String detail, SessionEndReason endReason, Throwable cause) {
+    WorkerCallException(int status, String detail, SessionEndReason endReason, String path, Throwable cause) {
         super(status == 0 ? "The worker did not answer" : "The worker answered " + status, cause);
         this.status = status;
         this.detail = detail;
         this.endReason = endReason;
+        this.path = path;
     }
 
     /** The HTTP status the worker answered with, or 0 when it gave no answer at all. */
@@ -33,5 +35,10 @@ public class WorkerCallException extends RuntimeException {
     /** For a 409 because the session has ended: the reason the worker gave. Null otherwise. */
     public SessionEndReason endReason() {
         return endReason;
+    }
+
+    /** For a 404 because there is no such file: the file's path. Null for a session not held there. */
+    public String path() {
+        return path;
     }
 }

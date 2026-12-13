@@ -5,13 +5,18 @@ import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
+import io.gommage.common.session.InvalidWorkspacePathException;
 import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
+import io.gommage.common.session.WorkspaceFile;
+import io.gommage.common.session.WorkspaceListing;
+import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.Worker;
 import io.gommage.jobstore.WorkerLoad;
 import io.gommage.jobstore.WorkerRepository;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,6 +36,9 @@ import org.springframework.transaction.annotation.Transactional;
  * worker is called, so the place it takes there counts at once; it becomes ACTIVE once the
  * container runs, and ends as CLOSED when the client deletes it. Every change is a conditional
  * update, so when the API and a worker both end a session, the first reason stays.
+ *
+ * <p>The files in a session's /workspace go through here too, streamed, so a file is never held
+ * whole in memory.
  */
 @Service
 public class SessionService {
@@ -42,6 +50,7 @@ public class SessionService {
     private final WorkerClient workerClient;
     private final SessionProperties properties;
     private final Duration workerGoneAfter;
+    private final long maxFileBytes;
 
     public SessionService(
             SessionRepository sessions,
@@ -54,6 +63,7 @@ public class SessionService {
         this.workerClient = workerClient;
         this.properties = properties;
         this.workerGoneAfter = workersProperties.goneAfter();
+        this.maxFileBytes = properties.maxFileMb() * 1024L * 1024L;
     }
 
     /**
@@ -97,7 +107,7 @@ public class SessionService {
                     new StartSessionRequest(id, environment, cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec));
             containerId = started == null ? null : started.containerId();
             if (containerId == null) {
-                throw new WorkerCallException(201, "The answer named no container", null, null);
+                throw new WorkerCallException(201, "The answer named no container", null, null, null);
             }
         } catch (WorkerCallException e) {
             sessions.end(id, SessionEndReason.START_FAILED, Instant.now());
@@ -135,12 +145,7 @@ public class SessionService {
      */
     public ExecResult exec(UUID id, SessionExecRequest request) {
         Session session = get(id);
-        if (session.getStatus() == SessionStatus.ENDED) {
-            throw new SessionEndedException(id, session.getEndReason());
-        }
-        if (session.getStatus() == SessionStatus.STARTING) {
-            throw new SessionStartingException(id);
-        }
+        checkActive(session);
         Set<String> languages = properties.environments().getOrDefault(session.getEnvironment(), Set.of());
         if (!languages.contains(request.language())) {
             throw new InvalidSessionException("Session " + id + " cannot run '" + request.language() + "'. It can run: "
@@ -177,6 +182,103 @@ public class SessionService {
                 .ifPresent(worker -> deleteQuietly(worker.getId(), worker.getBaseUrl(), id));
     }
 
+    // ---- files ------------------------------------------------------------------------------
+
+    /**
+     * The files and folders in the session's /workspace. Throws what {@link #exec} throws for a
+     * session that is not ACTIVE or whose worker is gone.
+     */
+    public WorkspaceListing listFiles(UUID id) {
+        Worker worker = workerOfActive(id);
+        try {
+            return workerClient.listFiles(worker.getBaseUrl(), id);
+        } catch (WorkerCallException e) {
+            throw fileCallFailed(id, worker, e);
+        }
+    }
+
+    /**
+     * Downloads one file and hands it to the receiver. Everything that can be refused is refused
+     * before the receiver runs, so a refusal comes before any byte of the file.
+     *
+     * @return what the receiver made of the file
+     * @throws InvalidWorkspacePathException if the path breaks the rules of {@link WorkspacePaths}
+     * @throws SessionFileNotFoundException if there is no file at the path
+     */
+    public <T> T download(UUID id, String path, FileReceiver<T> receiver) {
+        String file = WorkspacePaths.normalize(path);
+        Worker worker = workerOfActive(id);
+        try {
+            return workerClient.download(worker.getBaseUrl(), id, file, receiver);
+        } catch (WorkerCallException e) {
+            throw fileCallFailed(id, worker, e);
+        }
+    }
+
+    /**
+     * Uploads one file, creating its folders and replacing a file already there.
+     *
+     * @param size the content's length, or -1 if it is not known
+     * @throws InvalidWorkspacePathException if the path breaks the rules of {@link WorkspacePaths},
+     *     or a folder is in the way
+     * @throws UploadTooLargeException if the content is larger than max-file-mb, or does not fit
+     *     in the space left in the session
+     */
+    public WorkspaceFile upload(UUID id, String path, long size, InputStream content) {
+        String file = WorkspacePaths.normalize(path);
+        if (size > maxFileBytes) {
+            throw tooLarge();
+        }
+        Worker worker = workerOfActive(id);
+        CappedInputStream capped = new CappedInputStream(content, maxFileBytes);
+        try {
+            return workerClient.upload(worker.getBaseUrl(), id, file, size, capped);
+        } catch (WorkerCallException e) {
+            if (capped.overflowed()) {
+                throw tooLarge();
+            }
+            throw fileCallFailed(id, worker, e);
+        }
+    }
+
+    private UploadTooLargeException tooLarge() {
+        return new UploadTooLargeException(
+                "The file is larger than " + properties.maxFileMb() + " MB, the most one upload may be");
+    }
+
+    /** What the client gets for a file call the worker did not carry out. */
+    private RuntimeException fileCallFailed(UUID id, Worker worker, WorkerCallException e) {
+        return switch (e.status()) {
+            // With a path the file is missing; without one the worker does not hold the session.
+            case 404 -> e.path() != null ? new SessionFileNotFoundException(e.detail()) : lost(id);
+            case 409 -> endedOnWorker(id, e);
+            case 400 -> new InvalidWorkspacePathException(e.detail() != null ? e.detail() : "The worker refused the path");
+            case 413 -> new UploadTooLargeException(e.detail() != null ? e.detail() : "The file does not fit in the session");
+            default -> {
+                log.warn("A file call for session {} failed on worker {}", id, worker.getId(), e);
+                yield new NoWorkerAvailableException(
+                        "The session's worker could not be reached or failed. Try again shortly.", e);
+            }
+        };
+    }
+
+    // ---- shared -----------------------------------------------------------------------------
+
+    private static void checkActive(Session session) {
+        if (session.getStatus() == SessionStatus.ENDED) {
+            throw new SessionEndedException(session.getId(), session.getEndReason());
+        }
+        if (session.getStatus() == SessionStatus.STARTING) {
+            throw new SessionStartingException(session.getId());
+        }
+    }
+
+    private Worker workerOfActive(UUID id) {
+        Session session = get(id);
+        checkActive(session);
+        return liveWorkerOf(session);
+    }
+
     /** The session's worker, if its heartbeat is recent. Otherwise the session ends as WORKER_LOST. */
     private Worker liveWorkerOf(Session session) {
         Instant seenSince = Instant.now().minus(workerGoneAfter);
@@ -190,13 +292,7 @@ public class SessionService {
     /** What the client gets for an exec the worker did not run to the end. */
     private RuntimeException execFailed(UUID id, Worker worker, WorkerCallException e) {
         return switch (e.status()) {
-            case 409 -> {
-                // The session ended before the exec was done. The row's reason wins; the worker
-                // may not have written its own yet.
-                Session row = sessions.findById(id).orElse(null);
-                yield new SessionEndedException(
-                        id, row != null && row.getStatus().isFinal() ? row.getEndReason() : e.endReason());
-            }
+            case 409 -> endedOnWorker(id, e);
             case 429 -> new SessionBusyException(e.detail() != null
                     ? e.detail()
                     : "Session " + id + " has too many execs waiting. Try again later.");
@@ -209,6 +305,15 @@ public class SessionService {
                         "The session's worker could not be reached or failed. Try again shortly.", e);
             }
         };
+    }
+
+    /**
+     * The worker found the session ended. The row's reason wins: the worker may not have written
+     * its own yet.
+     */
+    private SessionEndedException endedOnWorker(UUID id, WorkerCallException e) {
+        Session row = sessions.findById(id).orElse(null);
+        return new SessionEndedException(id, row != null && row.getStatus().isFinal() ? row.getEndReason() : e.endReason());
     }
 
     /**
