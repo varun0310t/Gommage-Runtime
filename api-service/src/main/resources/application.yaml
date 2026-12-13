@@ -6,6 +6,12 @@ spring:
   threads:
     virtual:
       enabled: true
+  mvc:
+    formcontent:
+      filter:
+        # Off, so a file uploaded with a form's content type, as curl --data-binary sends, reaches
+        # the session as it was sent instead of being read as form fields and lost.
+        enabled: false
   datasource:
     # Defaults match docker-compose.yml. Override with environment variables elsewhere.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
@@ -122,6 +128,9 @@ gommage:
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
     # an exec may take to answer, waiting in line included.
     max-waiting-execs: 4
+    # The largest file one upload may be. A worker also refuses a file that does not fit in what
+    # is left of the session's /workspace (gommage.sandbox.sessions.workspace-mb on the workers).
+    max-file-mb: 64
   workers:
     # A worker whose last heartbeat is older than this counts as gone: its sessions end and the
     # jobs it was running fail, both as WORKER_LOST, and no new session is placed on it. Workers

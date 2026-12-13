@@ -5,10 +5,17 @@ import io.gommage.common.session.ExecResult;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
+import io.gommage.common.session.WorkspaceFile;
+import io.gommage.common.session.WorkspaceListing;
+import java.io.InputStream;
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
@@ -16,6 +23,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.util.UriUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -24,14 +32,17 @@ import tools.jackson.databind.json.JsonMapper;
  * {@link WorkerCallException}.
  *
  * <p>Connecting gives up after 2 s, so a worker that is down is noticed quickly. Start and delete
- * may take 30 s to answer. An exec may take much longer, because it first waits for the execs
- * ahead of it in the session: see {@link #execAnswerTimeout}.
+ * may take 30 s to answer, and a file 3 minutes. An exec may take much longer, because it first
+ * waits for the execs ahead of it in the session: see {@link #execAnswerTimeout}.
  */
 @Component
 public class WorkerClient implements AutoCloseable {
 
     static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
     static final Duration START_AND_DELETE_TIMEOUT = Duration.ofSeconds(30);
+
+    /** Longer than the 2 minutes a worker gives one read or write of a file. */
+    static final Duration FILE_TIMEOUT = Duration.ofMinutes(3);
 
     /** Per exec, on top of its time limit: writing its files, starting it, collecting its output. */
     private static final int EXEC_OVERHEAD_SEC = 5;
@@ -43,6 +54,7 @@ public class WorkerClient implements AutoCloseable {
     private final HttpClient http;
     private final RestClient shortCalls;
     private final RestClient execCalls;
+    private final RestClient fileCalls;
 
     public WorkerClient(SessionProperties properties, JsonMapper json) {
         this.json = json;
@@ -54,6 +66,7 @@ public class WorkerClient implements AutoCloseable {
                 .build();
         this.shortCalls = restClient(START_AND_DELETE_TIMEOUT);
         this.execCalls = restClient(execAnswerTimeout(properties));
+        this.fileCalls = restClient(FILE_TIMEOUT);
     }
 
     /**
@@ -94,26 +107,76 @@ public class WorkerClient implements AutoCloseable {
                 .toBodilessEntity());
     }
 
+    WorkspaceListing listFiles(String workerUrl, UUID sessionId) {
+        return call(() -> fileCalls.get()
+                .uri(workerUrl + "/internal/sessions/{id}/files", sessionId)
+                .retrieve()
+                .body(WorkspaceListing.class));
+    }
+
+    /** Downloads one file and hands it to the receiver while the answer is still open. */
+    void download(String workerUrl, UUID sessionId, String path, FileReceiver receiver) {
+        call(() -> fileCalls.get()
+                .uri(fileUri(workerUrl, sessionId, path))
+                .exchange((request, response) -> {
+                    if (response.getStatusCode().isError()) {
+                        String body = new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        throw failed(response.getStatusCode().value(), body, null);
+                    }
+                    receiver.receive(response.getHeaders().getContentLength(), response.getBody());
+                    return null;
+                }));
+    }
+
+    /**
+     * Uploads one file, passing the content on as it is read.
+     *
+     * @param size the content's length, or -1 if it is not known
+     */
+    WorkspaceFile upload(String workerUrl, UUID sessionId, String path, long size, InputStream content) {
+        return call(() -> {
+            RestClient.RequestBodySpec request = fileCalls.put()
+                    .uri(fileUri(workerUrl, sessionId, path))
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM);
+            if (size >= 0) {
+                request.contentLength(size);
+            }
+            return request.body(out -> content.transferTo(out)).retrieve().body(WorkspaceFile.class);
+        });
+    }
+
     @Override
     public void close() {
         http.close();
+    }
+
+    /** Each segment of the path is encoded on its own, so its slashes stay slashes. */
+    private static URI fileUri(String workerUrl, UUID sessionId, String path) {
+        String encoded = Arrays.stream(path.split("/"))
+                .map(segment -> UriUtils.encodePathSegment(segment, StandardCharsets.UTF_8))
+                .collect(Collectors.joining("/"));
+        return URI.create(workerUrl + "/internal/sessions/" + sessionId + "/files/" + encoded);
     }
 
     private <T> T call(Supplier<T> call) {
         try {
             return call.get();
         } catch (RestClientResponseException e) {
-            Problem problem = problemIn(e);
-            throw new WorkerCallException(e.getStatusCode().value(), problem.detail(), problem.endReason(), e);
+            throw failed(e.getStatusCode().value(), e.getResponseBodyAsString(), e);
         } catch (RestClientException e) {
-            throw new WorkerCallException(0, null, null, e);
+            throw new WorkerCallException(0, null, null, null, e);
         }
     }
 
+    private WorkerCallException failed(int status, String body, Throwable cause) {
+        Problem problem = problemIn(body);
+        return new WorkerCallException(status, problem.detail(), problem.endReason(), problem.path(), cause);
+    }
+
     /** The parts of the worker's problem answer that matter here. Empty if it was not one. */
-    private Problem problemIn(RestClientResponseException e) {
+    private Problem problemIn(String body) {
         try {
-            Problem problem = json.readValue(e.getResponseBodyAsString(), Problem.class);
+            Problem problem = json.readValue(body, Problem.class);
             return problem == null ? Problem.NONE : problem;
         } catch (RuntimeException notAProblem) {
             return Problem.NONE;
@@ -131,8 +194,8 @@ public class WorkerClient implements AutoCloseable {
                 .build();
     }
 
-    record Problem(String detail, SessionEndReason endReason) {
+    record Problem(String detail, SessionEndReason endReason, String path) {
 
-        static final Problem NONE = new Problem(null, null);
+        static final Problem NONE = new Problem(null, null, null);
     }
 }
