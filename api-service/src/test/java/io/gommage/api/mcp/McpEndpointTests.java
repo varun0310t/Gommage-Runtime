@@ -21,10 +21,7 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
-/**
- * The MCP endpoint, reached the way an agent reaches it: with the MCP Java SDK's own client, over
- * HTTP, against the API on a random port. Real PostgreSQL and Kafka, as for the other API tests.
- */
+/** With the MCP Java SDK's own client, over HTTP, as an agent would. */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
         properties = "gommage.mcp.allowed-origins=http://allowed.example")

@@ -36,13 +36,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Watches jobs over real HTTP connections, against a real PostgreSQL and a real Kafka. There is
- * no worker here. Each test plays the worker: it puts output messages on the topic and writes
- * statuses to the database, as a worker would.
+ * No worker here: each test plays it, putting output messages on the topic and writing statuses to
+ * the database.
  *
- * <p>The check that looks after the streams runs far more often here than in production, so the
- * tests that depend on it do not have to wait long. The lost-worker check runs only after an hour:
- * the jobs these tests claim name a worker that has no row, so it would fail them as WORKER_LOST.
+ * <p>The streams' check runs far more often than in production, so the tests that depend on it do
+ * not wait long. The lost-worker check runs only after an hour: the jobs these tests claim name a
+ * worker that has no row.
  */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
@@ -311,14 +310,14 @@ class JobStreamTests {
         return new Job("python", "print('hello')", null, 500, 256, 10);
     }
 
-    /** A job in the state a worker leaves it in while it runs the job. */
+    /** As a worker leaves it while it runs the job. */
     private UUID runningJob() {
         UUID id = jobs.save(python()).getId();
         jobs.claim(id, WORKER, Instant.now());
         return id;
     }
 
-    /** Writes a result to the database, as the worker does before it sends END. */
+    /** As the worker does before it sends END. */
     private void finish(UUID id, String stdout, String stderr) {
         assertThat(jobs.finish(id, WORKER, JobStatus.SUCCEEDED, null, 0, stdout, stderr, false, 12L, Instant.now()))
                 .isEqualTo(1);
@@ -344,14 +343,14 @@ class JobStreamTests {
         return new Watcher(id, lastEventId);
     }
 
-    /** One event as it came over the wire. The id is null when the event had none. */
+    /** The id is null when the event had none. */
     private record Event(String id, String name, String data) {
 
         /** Not a real event: stands for the server closing the connection. */
         static final Event CLOSED = new Event(null, "(connection closed)", null);
     }
 
-    /** A client connected to a job's stream. Reads the events in the background. */
+    /** Reads the events in the background. */
     private final class Watcher implements AutoCloseable {
 
         final int status;

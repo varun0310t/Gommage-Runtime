@@ -45,13 +45,8 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The public session endpoints against a real PostgreSQL, with fake workers ({@link FakeWorker}): small HTTP servers
- * inside the test that answer the way a worker's internal port does and record what they were
- * sent. Each one has a row in the workers table, the way a real worker registers. Running real
- * sessions is covered by the worker's own tests.
- *
- * <p>The lost-worker check runs every second here, so a test can wait for it. An upload may be at
- * most 1 MB.
+ * Sessions are placed on {@link FakeWorker}s. The lost-worker check runs every second here, so a
+ * test can wait for it. An upload may be at most 1 MB.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -544,12 +539,12 @@ class SessionApiTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** A fake worker with a fresh heartbeat. */
+    /** With a fresh heartbeat. */
     private FakeWorker worker(String id, int maxSessions) {
         return workerSeenAt(id, maxSessions, Instant.now());
     }
 
-    /** A fake worker whose last heartbeat is a minute old, so it counts as gone. */
+    /** Its last heartbeat is a minute old, so it counts as gone. */
     private FakeWorker staleWorker(String id) {
         return workerSeenAt(id, 8, Instant.now().minusSeconds(60));
     }
@@ -561,7 +556,7 @@ class SessionApiTests {
         return fake;
     }
 
-    /** A session row on the worker, as if it were starting there, so it takes a place. */
+    /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
         sessions.save(new Session("python", 500, 512, 600, 3600, workerId));
     }

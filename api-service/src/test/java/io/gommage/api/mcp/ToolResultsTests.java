@@ -13,9 +13,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * What the agent gets when a tool call fails because something on the server is broken. That
- * cannot be brought about through the real tools in a test, so the exceptions here are made up,
- * with messages that name internals the agent must not see.
+ * A broken server cannot be brought about through the real tools in a test, so the exceptions here
+ * are made up, with messages that name internals the agent must not see.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class ToolResultsTests {

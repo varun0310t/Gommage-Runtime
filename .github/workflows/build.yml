@@ -1,11 +1,9 @@
 name: Build
 
-# Runs on every push to any branch, and on demand from the Actions tab.
 on:
   push:
   workflow_dispatch:
 
-# A newer push to the same branch cancels the run that is still going.
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -45,12 +43,10 @@ jobs:
           echo "$out"
           test "$out" = "hello from uid 65534"
 
-      # Compiles every module and runs the tests. The tests start PostgreSQL and Kafka containers
-      # through Testcontainers and run real jobs in containers; the runner already has Docker.
+      # The tests start containers through Testcontainers; the runner already has Docker.
       - name: Build and test
         run: ./gradlew build --no-daemon
 
-      # The HTML and XML test reports, kept for a week when the build fails.
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7

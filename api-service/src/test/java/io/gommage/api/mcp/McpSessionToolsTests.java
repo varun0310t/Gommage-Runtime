@@ -58,11 +58,8 @@ import org.springframework.context.annotation.Import;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The session tools, called the way an agent calls them: with the MCP Java SDK's client, over HTTP,
- * against the API on a random port.
- *
- * <p>Sessions are placed on fake workers, as in SessionApiTests: small HTTP servers in the test that
- * answer the way a worker's internal port does, each with a row in the workers table.
+ * With the MCP Java SDK's client, over HTTP, as an agent would. Sessions are placed on fake workers,
+ * as in SessionApiTests.
  */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
@@ -464,7 +461,7 @@ class McpSessionToolsTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** A fake worker with a fresh heartbeat and room for the given number of sessions. */
+    /** With a fresh heartbeat. */
     private FakeWorker worker(String id, int maxSessions) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
@@ -472,7 +469,6 @@ class McpSessionToolsTests {
         return fake;
     }
 
-    /** Starts a session with start_session and returns its id. */
     private String startedSession() {
         CallToolResult result = call("start_session", Map.of());
         assertThat(result.isError()).isFalse();
@@ -489,7 +485,6 @@ class McpSessionToolsTests {
         return ((TextContent) result.content().get(0)).text();
     }
 
-    /** The answer's JSON, as a map. */
     private static Map<String, Object> answer(CallToolResult result) {
         return JsonPath.read(text(result), "$");
     }
