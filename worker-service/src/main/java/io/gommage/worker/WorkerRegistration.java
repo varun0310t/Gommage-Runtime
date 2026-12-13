@@ -10,20 +10,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Keeps this worker's row in the workers table, so the API can find it and send it sessions, and
- * knows that the jobs it is running are still being run.
+ * The row says where the internal port is, so it is written once that port is open. Without a web
+ * server, as in some tests, nothing is written, and an API would count this worker as gone.
  *
- * <p>The row says where this worker's internal HTTP port is, so it is written once that port is
- * open. After that a heartbeat refreshes it every few seconds; the API counts a worker whose row
- * has not been refreshed for about three heartbeats as gone, ends its sessions and fails the jobs
- * it was running. A heartbeat that fails, such as while the database is down, is logged and tried
- * again on the next one. Without a web server, as in tests that do not start one, nothing is
- * written at all, so an API would count this worker as gone.
- *
- * <p>The heartbeat runs at a fixed rate, so each one runs on a thread of its own. Spring runs
- * fixed-delay tasks on its one scheduler thread, where anything slow, such as a session check
- * waiting for Docker, would hold the heartbeat up until the API counted this worker as gone. Two
- * heartbeats that overlap do no harm: each only writes the time.
+ * <p>At a fixed rate, so each heartbeat gets a thread of its own. On Spring's one scheduler thread,
+ * a slow session check could hold it up until the API counted this worker as gone. Overlapping
+ * heartbeats do no harm: each only writes the time.
  */
 @Component
 public class WorkerRegistration {
@@ -33,10 +25,10 @@ public class WorkerRegistration {
     private final WorkerRepository workers;
     private final WorkerProperties properties;
 
-    /** Where the API reaches this worker. Null until the HTTP port is open. */
+    /** Null until the HTTP port is open. */
     private volatile String url;
 
-    /** Whether this run has written its row. Until it has, a heartbeat registers instead. */
+    /** Until this run has written its row, a heartbeat registers instead. */
     private volatile boolean registered;
 
     public WorkerRegistration(WorkerRepository workers, WorkerProperties properties) {
@@ -77,7 +69,6 @@ public class WorkerRegistration {
         }
     }
 
-    /** Where the API reaches this worker, or null before the HTTP port is open. */
     public String url() {
         return url;
     }

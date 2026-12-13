@@ -7,10 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 
-/**
- * The topics this service reads and writes. Spring creates them on startup if they do not exist yet, so a
- * worker can be started before the API. The API declares the same topics.
- */
+/** Declared here as well as in the API, so a worker can start before the API. */
 @Configuration(proxyBeanMethods = false)
 class KafkaTopics {
 

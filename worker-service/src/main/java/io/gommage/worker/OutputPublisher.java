@@ -32,36 +32,32 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Sends the output of running jobs to Kafka while they run, so the API can show it live.
+ * A job can print thousands of tiny pieces a second, so output is sent in batches: every 100 ms,
+ * or sooner once 8 KB are waiting.
  *
- * <p>A job can print thousands of tiny pieces a second, and one Kafka message for each would be
- * wasteful. So the output is collected for a moment and sent in batches: every 100 ms, or sooner
- * once 8 KB are waiting.
- *
- * <p>All of this is an extra on top of the job's result, which goes to the database whatever
- * happens here. If Kafka cannot be reached, the live output of a job stops and nothing else does.
+ * <p>An extra on top of the result, which goes to the database whatever happens here. If Kafka
+ * cannot be reached, only the live output stops.
  */
 @Component
 public class OutputPublisher implements DisposableBean {
 
-    /** The most text one message carries. Also the amount of waiting text that triggers a send. */
+    /** Also the amount of waiting text that triggers a send. */
     static final int MAX_PIECE_CHARS = 8 * 1024;
 
     private static final Duration FLUSH_EVERY = Duration.ofMillis(100);
 
     private static final Logger log = LoggerFactory.getLogger(OutputPublisher.class);
 
-    /** Sends one message without waiting for it. The future fails if the message is lost. */
+    /** The future fails if the message is lost. */
     interface Sender {
         CompletableFuture<?> send(JobOutputMessage message);
     }
 
     private final Sender sender;
 
-    /** The jobs whose output is being collected right now. */
     private final Set<JobOutput> open = ConcurrentHashMap.newKeySet();
 
-    /** One thread that does all the sending, so the threads reading from Docker never wait for Kafka. */
+    /** So the threads reading from Docker never wait for Kafka. */
     private final ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "output-flusher");
         thread.setDaemon(true);
@@ -81,17 +77,14 @@ public class OutputPublisher implements DisposableBean {
         flusher.scheduleWithFixedDelay(this::flushAll, flushEvery.toMillis(), flushEvery.toMillis(), TimeUnit.MILLISECONDS);
     }
 
-    /** Starts collecting the output of a job. Close what this returns when the job has ended. */
+    /** Close what this returns when the job has ended. */
     public JobOutput open(UUID jobId) {
         JobOutput output = new JobOutput(jobId);
         open.add(output);
         return output;
     }
 
-    /**
-     * Tells the API that nothing more will come for this job. Call it after the job's final status
-     * has been written to the database, because the API looks the status up when it gets this.
-     */
+    /** Call it after the final status is in the database: the API looks it up when this arrives. */
     public void publishEnd(UUID jobId) {
         try {
             sender.send(JobOutputMessage.end(jobId)).whenComplete((sent, failure) -> {
@@ -120,7 +113,7 @@ public class OutputPublisher implements DisposableBean {
         flusher.shutdownNow();
     }
 
-    /** Cuts text into parts of at most {@link #MAX_PIECE_CHARS}, never between the two halves of one character. */
+    /** Never between the two halves of one character. */
     static List<String> split(CharSequence text) {
         List<String> parts = new ArrayList<>();
         int start = 0;
@@ -135,14 +128,12 @@ public class OutputPublisher implements DisposableBean {
         return parts;
     }
 
-    /** The output of one running job: collects what the sandbox reports and sends it in batches. */
     public final class JobOutput implements OutputListener, AutoCloseable {
 
         private final UUID jobId;
         private final Map<StdStream, Utf8Decoder> decoders = new EnumMap<>(StdStream.class);
 
         // The four fields below are guarded by "this". That lock is only ever held for a moment.
-        /** Text waiting to be sent, in the order the job wrote it. */
         private final List<Run> waiting = new ArrayList<>();
 
         private int waitingChars;
@@ -164,7 +155,7 @@ public class OutputPublisher implements DisposableBean {
             }
         }
 
-        /** Called by the sandbox, on its own thread, for every piece of output. Only stores it. */
+        /** On the sandbox's thread, so it only stores the piece. */
         @Override
         public synchronized void onOutput(StdStream stream, byte[] data) {
             if (closed) {
@@ -181,7 +172,7 @@ public class OutputPublisher implements DisposableBean {
             }
         }
 
-        /** Stdout and stderr stay in the order they came in; text of the same stream in a row is joined. */
+        /** Keeps stdout and stderr in the order they came in. */
         private void append(StdStream stream, String text) {
             if (text.isEmpty()) {
                 return;
@@ -194,7 +185,6 @@ public class OutputPublisher implements DisposableBean {
             waitingChars += text.length();
         }
 
-        /** Sends everything that is waiting. */
         void flush() {
             synchronized (sendLock) {
                 List<Run> runs;
@@ -213,7 +203,7 @@ public class OutputPublisher implements DisposableBean {
             }
         }
 
-        /** Guarded by sendLock. */
+        /** Call with sendLock held. */
         private void send(Kind kind, String text) {
             if (failed) {
                 return;
@@ -240,7 +230,7 @@ public class OutputPublisher implements DisposableBean {
             }
         }
 
-        /** Sends what is still waiting. Output that arrives after this is ignored. */
+        /** Output that arrives after this is ignored. */
         @Override
         public void close() {
             synchronized (this) {
@@ -258,14 +248,12 @@ public class OutputPublisher implements DisposableBean {
         }
     }
 
-    /** Text of one stream, written with nothing of the other stream in between. */
     private record Run(StdStream stream, StringBuilder text) {
     }
 
     /**
-     * Turns bytes into text piece by piece. A character can take up to four bytes and a piece can
-     * end in the middle of one; those bytes are kept and joined with the start of the next piece.
-     * Bytes that are not valid UTF-8 become the replacement character, as in the stored result.
+     * A piece can end in the middle of a character; those bytes are kept for the next piece. Bytes
+     * that are not valid UTF-8 become the replacement character, as in the stored result.
      */
     private static final class Utf8Decoder {
 

@@ -21,10 +21,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-/**
- * A worker with its HTTP port open writes its row in the workers table and keeps it fresh. Starts
- * a real web server on a random port, so the row must name that port.
- */
+/** A real web server on a random port, so the row must name that port. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
 class WorkerRegistrationTests {

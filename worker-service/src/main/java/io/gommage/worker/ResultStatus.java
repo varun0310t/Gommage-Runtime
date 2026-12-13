@@ -4,21 +4,10 @@ import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.sandbox.SandboxResult;
 
-/**
- * What a sandbox result counts as: a final status and, for FAILED, why. Jobs and session execs
- * share this rule, so an exec reads the same as a job that ran the same code.
- *
- * @param failureReason why it FAILED. Null for any other status.
- */
+/** Shared by jobs and execs, so an exec reads the same as a job that ran the same code. */
 public record ResultStatus(JobStatus status, FailureReason failureReason) {
 
-    /**
-     * Exit 0 is SUCCEEDED, any other exit code is FAILED with NON_ZERO_EXIT. Killed for memory is
-     * FAILED with OOM_KILLED, and killed at the time limit is TIMED_OUT.
-     *
-     * @throws IllegalArgumentException for CANCELLED, whose status the cancel request has already
-     *     written
-     */
+    /** @throws IllegalArgumentException for CANCELLED, whose status the cancel has already written */
     public static ResultStatus of(SandboxResult result) {
         return switch (result.outcome()) {
             case EXITED -> result.exitCode() == 0

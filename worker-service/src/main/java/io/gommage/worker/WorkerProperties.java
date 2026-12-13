@@ -9,21 +9,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * The gommage.worker settings in application.yaml.
- *
- * @param id names this worker in the jobs it claims and in the workers table. Different for every
- *     worker, and the same again after a restart, which is how a worker finds the jobs and
- *     sessions it had when it died. It also names this worker's folder for session files, so it
- *     must be a plain name: letters, digits, '.', '_' and '-', at most 64 characters.
- * @param concurrency how many jobs this worker runs at the same time
- * @param url how the API reaches this worker's internal HTTP port, such as http://10.0.0.5:8081.
- *     Null means http://localhost:&lt;the port this worker listens on&gt;.
- * @param maxSessions how many sessions this worker may hold at the same time. 0 means none.
- * @param heartbeatEvery how often this worker refreshes its row in the workers table
- * @param sessionCheckEvery how often this worker looks for sessions to end: idle, past their
- *     lifetime, crashed, or ended by the API
- * @param maxWaitingExecs how many execs may wait for their turn in one session while another one
- *     runs. One more gets 429.
+ * @param id the same again after a restart, which is how a worker finds what it had when it died
+ * @param url how the API reaches this worker. Null means http://localhost:&lt;its port&gt;.
+ * @param maxSessions 0 means none
+ * @param maxWaitingExecs per session, while one runs. One more gets 429.
  */
 @ConfigurationProperties("gommage.worker")
 public record WorkerProperties(
@@ -39,7 +28,7 @@ public record WorkerProperties(
         if (id == null || id.isBlank()) {
             id = hostName();
         }
-        // It also names this worker's folder on the host, so it is checked before anything uses it.
+        // It names this worker's folder on the host, so it is checked before anything uses it.
         if (!WorkerIds.isValid(id)) {
             throw new IllegalArgumentException("gommage.worker.id is not valid: " + id + ". " + WorkerIds.RULE);
         }
@@ -64,7 +53,7 @@ public record WorkerProperties(
         }
     }
 
-    /** Null when not set. Without a trailing slash, so paths can be added to it as they are. */
+    /** Without a trailing slash, so paths can be added to it as they are. */
     private static String checkedUrl(String url) {
         if (url == null || url.isBlank()) {
             return null;

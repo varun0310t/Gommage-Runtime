@@ -9,10 +9,6 @@ import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
-/**
- * Reads the jobs topic and runs each job. All workers share one consumer group, so Kafka gives
- * each job to one of them.
- */
 @Component
 public class JobConsumer {
 
@@ -27,23 +23,17 @@ public class JobConsumer {
     }
 
     /**
-     * Runs the job and returns when it has reached a final status. Only then is the message
-     * marked as done, so a job is never lost if the worker dies in the middle; Kafka delivers it
-     * again and the claim in {@link JobExecution} decides whether it still needs running.
-     *
-     * <p>The consumer settings follow from that:
+     * The message is only marked done once the job has a final status, so a job is never lost if
+     * the worker dies. Kafka delivers it again, and the claim decides whether it still needs running.
      *
      * <ul>
-     *   <li>max.poll.records=1: a thread takes one job at a time, so it never holds jobs it is not
-     *       running yet.
-     *   <li>max.poll.interval.ms=120000: Kafka removes a consumer that does not come back for
-     *       more within this time. It has to be longer than the longest job, which is 60 seconds.
-     *   <li>session.timeout.ms=15000: how long Kafka waits for a silent worker before it gives
-     *       that worker's partitions to the others. Jobs in those partitions wait that long after
-     *       a crash. The default of 45 seconds is a long wait for a job; much lower and a worker
-     *       that is only slow for a moment would be thrown out.
-     *   <li>auto.offset.reset=earliest: the first worker ever to start also gets the jobs that
-     *       were submitted before it.
+     *   <li>max.poll.records=1: a thread never holds jobs it is not running yet.
+     *   <li>max.poll.interval.ms=120000: longer than the longest job, 60 seconds, or Kafka would
+     *       count the consumer as gone.
+     *   <li>session.timeout.ms=15000: how long a dead worker's partitions wait before they move.
+     *       The default 45 s is long for a job; much lower, and a worker slow for a moment is
+     *       thrown out.
+     *   <li>auto.offset.reset=earliest: the first worker ever also gets the jobs sent before it.
      * </ul>
      */
     @KafkaListener(

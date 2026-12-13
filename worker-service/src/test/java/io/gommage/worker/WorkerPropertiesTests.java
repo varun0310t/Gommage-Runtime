@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
-/** The checks on the gommage.worker settings. Plain objects, no Spring and no Docker. */
 class WorkerPropertiesTests {
 
     private static final Duration FIVE_SECONDS = Duration.ofSeconds(5);

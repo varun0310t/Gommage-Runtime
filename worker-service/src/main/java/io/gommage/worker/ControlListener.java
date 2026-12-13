@@ -11,11 +11,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Reads the control topic and stops a job's container when the job is cancelled.
- *
- * <p>The API cannot know which worker runs a job, so every worker has to see every message. That
- * is why each worker reads this topic as a consumer group of its own, named after its id. With a
- * shared group Kafka would give each message to one worker only.
+ * Every worker has to see every cancel, so each reads the topic in a consumer group of its own,
+ * named after its id. A shared group would give each message to one worker only.
  */
 @Component
 public class ControlListener {
@@ -30,10 +27,7 @@ public class ControlListener {
         this.json = json;
     }
 
-    /**
-     * auto.offset.reset=latest: a worker starting for the first time has no use for cancels that
-     * were sent before it existed.
-     */
+    /** auto.offset.reset=latest: a new worker has no use for cancels sent before it existed. */
     @KafkaListener(
             topics = Topics.JOB_CONTROL,
             groupId = "sandbox-control-#{@workerId}",

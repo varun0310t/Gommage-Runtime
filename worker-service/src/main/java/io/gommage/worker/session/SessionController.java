@@ -26,10 +26,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.DisconnectedClientHelper;
 
-/**
- * The sessions part of this worker's internal port. Only the API calls it; clients never reach a
- * worker. Errors are problem responses, see {@link SessionExceptionHandler}.
- */
+/** Only the API calls it. */
 @RestController
 @RequestMapping("/internal/sessions")
 class SessionController {
@@ -42,43 +39,36 @@ class SessionController {
         this.sessions = sessions;
     }
 
-    /**
-     * Starts the session's container and holds the session. 201 with the container id; 400 for an
-     * unknown environment; 503 when this worker already holds max-sessions; 500 when the container
-     * could not start.
-     */
+    /** 201; 400 for an unknown environment; 503 when full; 500 when the container could not start. */
     @PostMapping
     ResponseEntity<StartSessionResponse> start(@RequestBody StartSessionRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(sessions.start(request));
     }
 
     /**
-     * Waits its turn, runs the exec and answers when it has ended. 200 with the result; 400 for an
-     * unknown exec language; 404 when this worker does not hold the session; 409 when the session
-     * has ended, naming the reason; 429 when max-waiting-execs are already waiting.
+     * Waits its turn and answers once the exec has ended. 400 for an unknown language; 404 when this
+     * worker does not hold the session; 409 when it has ended, naming the reason; 429 when
+     * max-waiting-execs are already waiting.
      */
     @PostMapping("/{id}/exec")
     ExecResult exec(@PathVariable UUID id, @RequestBody ExecRequest request) {
         return sessions.exec(id, request);
     }
 
-    /** Removes the container and forgets the session. 204, also when the session is unknown. */
+    /** 204, also when the session is unknown. */
     @DeleteMapping("/{id}")
     ResponseEntity<Void> delete(@PathVariable UUID id) {
         sessions.delete(id);
         return ResponseEntity.noContent().build();
     }
 
-    /** The entries in the session's /workspace. 404 and 409 as for an exec. */
+    /** 404 and 409 as for an exec. */
     @GetMapping("/{id}/files")
     WorkspaceListing listFiles(@PathVariable UUID id) {
         return sessions.listFiles(id);
     }
 
-    /**
-     * Streams one file. 404 naming the path when there is no file there; 400 for a path that
-     * breaks the rules of WorkspacePaths.
-     */
+    /** 404 naming the path when there is no file there; 400 for a path that breaks the rules. */
     @GetMapping("/{id}/files/{*path}")
     void download(@PathVariable UUID id, @PathVariable String path, HttpServletResponse response) {
         WorkspaceFile file = sessions.fileInfo(id, relative(path));
@@ -99,11 +89,7 @@ class SessionController {
         }
     }
 
-    /**
-     * Writes the request body to the file, creating its folders and replacing a file already
-     * there. 201 with the file; 400 for a bad path or a folder in the way; 413 when it is larger
-     * than the workspace or does not fit in the space left.
-     */
+    /** 201; 400 for a bad path or a folder in the way; 413 when it does not fit. */
     @PutMapping("/{id}/files/{*path}")
     ResponseEntity<WorkspaceFile> upload(@PathVariable UUID id, @PathVariable String path, InputStream content) {
         return ResponseEntity.status(HttpStatus.CREATED).body(sessions.writeFile(id, relative(path), content));

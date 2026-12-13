@@ -8,11 +8,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.springframework.web.util.DisconnectedClientHelper;
 
-/**
- * Turns exceptions into RFC 9457 problem responses (application/problem+json), as the API does:
- * one status per exception. The base class covers Spring's own errors, such as malformed JSON or a
- * path id that is not a UUID.
- */
+/** The base class covers Spring's own errors, such as malformed JSON or an id that is not a UUID. */
 @RestControllerAdvice
 class SessionExceptionHandler extends ResponseEntityExceptionHandler {
 
