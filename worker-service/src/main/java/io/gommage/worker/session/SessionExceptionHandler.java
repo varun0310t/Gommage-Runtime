@@ -6,6 +6,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 /**
  * Turns exceptions into RFC 9457 problem responses (application/problem+json), as the API does:
@@ -81,7 +82,13 @@ class SessionExceptionHandler extends ResponseEntityExceptionHandler {
     /** The cause can name host paths and Docker internals, so it goes to the log only. */
     @ExceptionHandler(FilesFailedException.class)
     ProblemDetail filesFailed(FilesFailedException ex) {
-        logger.error(ex.getMessage(), ex);
+        if (DisconnectedClientHelper.isClientDisconnectedException(ex)) {
+            // The API stopped sending an upload, as it does once one passes its size limit, and has
+            // already answered its own client.
+            logger.debug(ex.getMessage(), ex);
+        } else {
+            logger.error(ex.getMessage(), ex);
+        }
         return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, ex.getMessage());
     }
 }

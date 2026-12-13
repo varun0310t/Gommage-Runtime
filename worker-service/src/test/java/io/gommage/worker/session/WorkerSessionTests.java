@@ -22,6 +22,10 @@ import io.gommage.sandbox.WorkerIds;
 import io.gommage.worker.TestcontainersConfiguration;
 import io.gommage.worker.WorkerRecovery;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -30,6 +34,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandler;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -41,12 +46,18 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -394,6 +405,37 @@ class WorkerSessionTests {
         assertThat(upload(id, "b.bin", new byte[10 * 1024 * 1024]).statusCode()).isEqualTo(413);
 
         assertThat(paths(id)).containsExactly("a.bin", "data");
+    }
+
+    /** As when the API stops an upload that has passed its size limit. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anUploadCutOffMidwayLeavesNothingBehindAndIsNoError(CapturedOutput output) throws IOException {
+        UUID id = placeAndStart();
+        String failed = "Could not work on the files of session " + id;
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        logging.setLogLevel(SessionExceptionHandler.class.getName(), LogLevel.DEBUG);
+        try {
+            try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+                OutputStream out = socket.getOutputStream();
+                out.write(("PUT /internal/sessions/" + id + "/files/cut.bin HTTP/1.1\r\nHost: localhost\r\n"
+                        + "Content-Type: application/octet-stream\r\nContent-Length: 1000000\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                out.write(new byte[1000]);
+                out.flush();
+            }
+            await().atMost(PATIENCE).until(() -> output.getOut().lines()
+                    .anyMatch(line -> line.contains(" DEBUG ") && line.contains(failed)));
+        } finally {
+            logging.setLogLevel(SessionExceptionHandler.class.getName(), null);
+        }
+
+        assertThat(output.getOut().lines()).noneMatch(line -> line.contains(" ERROR ") && line.contains(failed));
+        assertThat(paths(id)).doesNotContain("cut.bin");
+        try (Stream<Path> files = Files.walk(Path.of("build", "test-session-jobs"))) {
+            assertThat(files.filter(file -> file.toString().endsWith(".upload"))).isEmpty();
+        }
+        assertThat(upload(id, "after.bin", new byte[] {1}).statusCode()).isEqualTo(201);
     }
 
     @Test
