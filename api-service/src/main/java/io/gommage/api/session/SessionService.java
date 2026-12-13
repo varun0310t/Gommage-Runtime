@@ -29,16 +29,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Sessions as the client sees them. Places each new session on a worker, then sends its execs and
- * its delete to that worker over the worker's internal port.
+ * The row is inserted as STARTING, naming the worker, before the worker is called, so the place it
+ * takes there counts at once. Every change to it is a conditional update, so when the API and a
+ * worker both end a session, the first reason stays.
  *
- * <p>The session's row is the API's: it is inserted as STARTING, naming the worker, before the
- * worker is called, so the place it takes there counts at once; it becomes ACTIVE once the
- * container runs, and ends as CLOSED when the client deletes it. Every change is a conditional
- * update, so when the API and a worker both end a session, the first reason stays.
- *
- * <p>The files in a session's /workspace go through here too, streamed, so a file is never held
- * whole in memory.
+ * <p>Files are streamed through, never held whole in memory.
  */
 @Service
 public class SessionService {
@@ -67,15 +62,9 @@ public class SessionService {
     }
 
     /**
-     * Starts a session on the live worker with the fewest sessions that has room for one more, and
-     * returns it once its container runs.
-     *
-     * <p>Two API instances can both pick a worker with one place left. The worker then refuses the
-     * second, which ends as START_FAILED and gets 503.
-     *
-     * @throws InvalidSessionException if the environment is unknown or a limit is too high
-     * @throws NoWorkerAvailableException if no live worker has room, or the worker could not start it
-     * @throws SessionEndedException if the session was ended while its container was starting
+     * On the live worker with the fewest sessions that has room. Two API instances can both pick a
+     * worker with one place left; the worker then refuses the second, which ends as START_FAILED
+     * and gets 503.
      */
     public Session create(CreateSessionRequest request) {
         String environment = request.environment();
@@ -130,19 +119,7 @@ public class SessionService {
         return sessions.findById(id).orElseThrow(() -> new SessionNotFoundException(id));
     }
 
-    /**
-     * Runs one exec in the session on its worker and returns the result once the exec has ended.
-     * Waits first while earlier execs of the session run.
-     *
-     * @throws SessionNotFoundException if there is no such session
-     * @throws InvalidSessionException if the session's environment has no such exec language, the
-     *     code is too large or the time limit too long
-     * @throws SessionEndedException if the session has ended, or ends before the exec is done. A
-     *     session whose worker is gone is ended here, as WORKER_LOST.
-     * @throws SessionStartingException if the session's container is still being started
-     * @throws SessionBusyException if as many execs as may wait are already waiting
-     * @throws NoWorkerAvailableException if the worker could not be reached or failed
-     */
+    /** A session whose worker is gone ends here, as WORKER_LOST. */
     public ExecResult exec(UUID id, SessionExecRequest request) {
         Session session = get(id);
         checkActive(session);
@@ -166,13 +143,7 @@ public class SessionService {
         }
     }
 
-    /**
-     * Ends the session as CLOSED if it has not ended yet, and tells its worker to remove the
-     * container. If the worker cannot be told, its own check removes the container once it sees
-     * that the row has ended.
-     *
-     * @throws SessionNotFoundException if there is no such session
-     */
+    /** If the worker cannot be told, its own check removes the container once it sees the row has ended. */
     public void delete(UUID id) {
         Session session = get(id);
         if (!session.getStatus().isFinal()) {
@@ -184,10 +155,7 @@ public class SessionService {
 
     // ---- files ------------------------------------------------------------------------------
 
-    /**
-     * The files and folders in the session's /workspace. Throws what {@link #exec} throws for a
-     * session that is not ACTIVE or whose worker is gone.
-     */
+    /** Refuses a session that is not ACTIVE, or whose worker is gone, as {@link #exec} does. */
     public WorkspaceListing listFiles(UUID id) {
         Worker worker = workerOfActive(id);
         try {
@@ -197,14 +165,7 @@ public class SessionService {
         }
     }
 
-    /**
-     * Downloads one file and hands it to the receiver. Everything that can be refused is refused
-     * before the receiver runs, so a refusal comes before any byte of the file.
-     *
-     * @return what the receiver made of the file
-     * @throws InvalidWorkspacePathException if the path breaks the rules of {@link WorkspacePaths}
-     * @throws SessionFileNotFoundException if there is no file at the path
-     */
+    /** Everything that can be refused is refused before the receiver runs, before any byte of the file. */
     public <T> T download(UUID id, String path, FileReceiver<T> receiver) {
         String file = WorkspacePaths.normalize(path);
         Worker worker = workerOfActive(id);
@@ -216,13 +177,8 @@ public class SessionService {
     }
 
     /**
-     * Uploads one file, creating its folders and replacing a file already there.
-     *
-     * @param size the content's length, or -1 if it is not known
-     * @throws InvalidWorkspacePathException if the path breaks the rules of {@link WorkspacePaths},
-     *     or a folder is in the way
-     * @throws UploadTooLargeException if the content is larger than max-file-mb, or does not fit
-     *     in the space left in the session
+     * @param size -1 if not known
+     * @throws InvalidWorkspacePathException also when a folder is in the way
      */
     public WorkspaceFile upload(UUID id, String path, long size, InputStream content) {
         String file = WorkspacePaths.normalize(path);
@@ -246,7 +202,6 @@ public class SessionService {
                 "The file is larger than " + properties.maxFileMb() + " MB, the most one upload may be");
     }
 
-    /** What the client gets for a file call the worker did not carry out. */
     private RuntimeException fileCallFailed(UUID id, Worker worker, WorkerCallException e) {
         return switch (e.status()) {
             // With a path the file is missing; without one the worker does not hold the session.
@@ -279,7 +234,7 @@ public class SessionService {
         return liveWorkerOf(session);
     }
 
-    /** The session's worker, if its heartbeat is recent. Otherwise the session ends as WORKER_LOST. */
+    /** If the worker's heartbeat is not recent, the session ends as WORKER_LOST. */
     private Worker liveWorkerOf(Session session) {
         Instant seenSince = Instant.now().minus(workerGoneAfter);
         Worker worker = workers.findById(session.getWorkerId()).orElse(null);
@@ -289,7 +244,6 @@ public class SessionService {
         return worker;
     }
 
-    /** What the client gets for an exec the worker did not run to the end. */
     private RuntimeException execFailed(UUID id, Worker worker, WorkerCallException e) {
         return switch (e.status()) {
             case 409 -> endedOnWorker(id, e);
@@ -307,19 +261,13 @@ public class SessionService {
         };
     }
 
-    /**
-     * The worker found the session ended. The row's reason wins: the worker may not have written
-     * its own yet.
-     */
+    /** The row's reason wins: the worker may not have written its own yet. */
     private SessionEndedException endedOnWorker(UUID id, WorkerCallException e) {
         Session row = sessions.findById(id).orElse(null);
         return new SessionEndedException(id, row != null && row.getStatus().isFinal() ? row.getEndReason() : e.endReason());
     }
 
-    /**
-     * Ends the session as WORKER_LOST, unless it has already ended for another reason, and returns
-     * the 409 to answer with.
-     */
+    /** Ends the session as WORKER_LOST, unless it has already ended. Returns the 409 to answer with. */
     private SessionEndedException lost(UUID id) {
         sessions.end(id, SessionEndReason.WORKER_LOST, Instant.now());
         return new SessionEndedException(id, get(id).getEndReason());

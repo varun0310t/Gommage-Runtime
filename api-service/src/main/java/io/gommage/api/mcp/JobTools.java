@@ -10,18 +10,11 @@ import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
 
 /**
- * The tools for one-off runs. run_code does what POST /api/v1/jobs does and then waits for the job
- * to end. get_job does what GET /api/v1/jobs/{id} does. Both go through JobService, as the REST API
- * does.
+ * The MCP library checks each call's arguments against the input schema built from the method's
+ * parameters, so a missing argument, or one of the wrong type, never gets this far.
  *
- * <p>The Spring AI starter finds the methods marked @McpTool and offers them at /mcp. It builds each
- * tool's input schema from the method's parameters, leaving out of "required" the ones marked
- * required = false. The MCP library checks every call's arguments against that schema before it
- * calls the method, so a missing argument, or one of the wrong type, never gets this far.
- *
- * <p>Each tool says how it touches the world, as hints for the agent's client. All four hints are set
- * on every tool, because the library sends its defaults for any left out, and those say "may
- * destroy data" and "reaches the outside world". No tool here reaches anything outside Gommage,
+ * <p>All four hints are set on every tool: the library sends its defaults for any left out, and
+ * those say "may destroy data" and "reaches the outside world". No tool reaches outside Gommage,
  * since the sandboxes have no network. The hints' title is also the tool's title.
  */
 @Component
@@ -37,10 +30,7 @@ public class JobTools {
         this.properties = properties;
     }
 
-    /**
-     * The hints: every call starts a new job, so the tool is not idempotent. But it changes nothing
-     * that is there already, so it is not destructive.
-     */
+    /** The hints: not idempotent, since every call starts a new job, but it changes nothing already there. */
     @McpTool(
             name = "run_code",
             description = """
@@ -94,10 +84,8 @@ public class JobTools {
     }
 
     /**
-     * Reads the job again every gommage.mcp.poll-every until it has ended or gommage.mcp.max-wait
-     * has passed, and returns it as last read. The tool call holds its HTTP request open meanwhile.
-     * That costs little, because the API serves each request on a virtual thread, and a sleeping
-     * virtual thread holds no OS thread.
+     * Returns the job as last read, ended or not, once gommage.mcp.max-wait has passed. Holding the
+     * HTTP request open meanwhile costs little: a sleeping virtual thread holds no OS thread.
      */
     private Job waitForEnd(Job job) {
         long deadline = System.nanoTime() + properties.maxWait().toNanos();

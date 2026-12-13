@@ -7,10 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 
-/**
- * The topics this service reads and writes. Spring creates them on startup if they do not exist yet.
- * One replica, because local development and the tests run a single broker.
- */
+/** One replica, because local development and the tests run a single broker. */
 @Configuration(proxyBeanMethods = false)
 class KafkaTopics {
 

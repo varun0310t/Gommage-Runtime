@@ -45,12 +45,10 @@ public class JobController {
     }
 
     /**
-     * The job's output as Server-Sent Events, while the job runs: stdout and stderr events as
-     * the output is produced, then one done event, then the connection closes. A job that has
-     * already ended answers with its whole output and done at once.
+     * Stdout and stderr events while the job runs, then one done event. A job that has already
+     * ended answers with its whole output and done at once.
      *
-     * @param lastEventId sent by a client that is connecting again after its connection dropped:
-     *     the id of the last event it received. The stream then goes on after that event.
+     * @param lastEventId sent by a client that connects again: the stream goes on after that event
      */
     @GetMapping("/{id}/stream")
     public SseEmitter stream(

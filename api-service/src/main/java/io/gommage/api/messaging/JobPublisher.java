@@ -13,8 +13,8 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Sends messages about jobs to the workers and to the other API instances. Each call waits until the broker has stored the
- * message, so when it returns the message cannot be lost any more.
+ * Each call waits until the broker has stored the message, so once it returns the message cannot be
+ * lost. If it could not be stored, the call throws QueueUnavailableException.
  */
 @Component
 public class JobPublisher {
@@ -29,30 +29,15 @@ public class JobPublisher {
         this.json = json;
     }
 
-    /**
-     * Puts a job in line to be run by a worker.
-     *
-     * @throws QueueUnavailableException if the message could not be stored
-     */
     public void publishJob(UUID jobId) {
         send(Topics.JOBS, jobId, new JobMessage(jobId));
     }
 
-    /**
-     * Tells every worker to stop the job if it is running it.
-     *
-     * @throws QueueUnavailableException if the message could not be stored
-     */
     public void publishCancel(UUID jobId) {
         send(Topics.JOB_CONTROL, jobId, new JobControlMessage(jobId, JobControlMessage.Action.CANCEL));
     }
 
-    /**
-     * Tells every API instance that the job has ended, so they close the streams of clients
-     * watching it. For a job the API ended itself; a worker announces the end of a job it ran.
-     *
-     * @throws QueueUnavailableException if the message could not be stored
-     */
+    /** For a job the API ended itself. A worker announces the end of a job it ran. */
     public void publishEnd(UUID jobId) {
         send(Topics.JOB_OUTPUT, jobId, JobOutputMessage.end(jobId));
     }

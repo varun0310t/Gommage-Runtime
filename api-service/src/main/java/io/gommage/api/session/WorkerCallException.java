@@ -3,9 +3,8 @@ package io.gommage.api.session;
 import io.gommage.common.session.SessionEndReason;
 
 /**
- * A call to a worker's internal port that did not succeed: the worker answered with an error, or
- * it could not be reached or did not answer in time. {@link SessionService} decides what that
- * means for the client. The cause can name hosts and ports, so it is for the log only.
+ * An error answer, or no answer in time. The cause can name hosts and ports, so it is for the log
+ * only.
  */
 public class WorkerCallException extends RuntimeException {
 
@@ -22,22 +21,22 @@ public class WorkerCallException extends RuntimeException {
         this.path = path;
     }
 
-    /** The HTTP status the worker answered with, or 0 when it gave no answer at all. */
+    /** 0 when the worker gave no answer at all. */
     public int status() {
         return status;
     }
 
-    /** The detail of the worker's problem answer. Null if it had none. */
+    /** Null if the answer had none. */
     public String detail() {
         return detail;
     }
 
-    /** For a 409 because the session has ended: the reason the worker gave. Null otherwise. */
+    /** Only for a 409 because the session has ended. */
     public SessionEndReason endReason() {
         return endReason;
     }
 
-    /** For a 404 because there is no such file: the file's path. Null for a session not held there. */
+    /** Only for a 404 because there is no such file. Null for a session not held there. */
     public String path() {
         return path;
     }

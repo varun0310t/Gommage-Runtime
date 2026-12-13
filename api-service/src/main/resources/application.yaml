@@ -1,8 +1,7 @@
 spring:
   application:
     name: api-service
-  # A session exec holds its request open until the exec has ended, which with execs waiting in
-  # line can take minutes. Virtual threads make that cheap.
+  # A session exec holds its request open until it has ended, which can take minutes.
   threads:
     virtual:
       enabled: true
@@ -13,7 +12,7 @@ spring:
         # the session as it was sent instead of being read as form fields and lost.
         enabled: false
   datasource:
-    # Defaults match docker-compose.yml. Override with environment variables elsewhere.
+    # Defaults match docker-compose.yml.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
     username: ${GOMMAGE_DB_USER:gommage}
     password: ${GOMMAGE_DB_PASSWORD:gommage}
@@ -28,29 +27,23 @@ spring:
       # A job counts as handed over only once the broker has stored its message.
       acks: all
       properties:
-        # Give up after a few seconds when Kafka is down, so a submit answers 503 instead of
-        # hanging for a minute.
+        # So a submit answers 503 when Kafka is down, instead of hanging for a minute.
         max.block.ms: 5000
         request.timeout.ms: 5000
         delivery.timeout.ms: 8000
   ai:
     mcp:
-    
       server:
         capabilities:
           resource: false
           prompt: false
           completion: false
-      
-        # The MCP endpoint for AI agents, at /mcp. Stateless: every MCP request stands alone, so any
-        # API instance can answer it and a restart loses nothing. request-timeout is left at its
-        # 20 s on purpose: in stateless mode it does not cut tool calls short, so run_code can wait
-        # for as long as gommage.mcp.max-wait says.
+        # Stateless, so any API instance can answer any request and a restart loses nothing.
+        # request-timeout stays at 20 s: in stateless mode it does not cut tool calls short.
         protocol: stateless
         name: gommage
         version: 0.1.0
-        # Sent to the agent when it connects, to tell it what the tools give it. The numbers are
-        # filled in from the gommage settings below, so they always match the real limits. Keep the
+        # The numbers come from the settings below, so they always match the real limits. Keep the
         # text in step with the tools in io.gommage.api.mcp.
         instructions: >-
           Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
@@ -90,21 +83,16 @@ server:
 
 gommage:
   stream:
-    # How often the live output streams are looked after: a keep-alive is sent to every
-    # connected client, ended jobs are noticed and old output is dropped from memory.
+    # Keep-alives, ending streams whose END never came, and dropping old output.
     check-every: 5s
-    # A worker announces the end of a job with a message. If that message has not come this
-    # long after the job's final status was written, the check closes the job's streams itself.
+    # If a worker's END has not come this long after the final status, the check closes the streams.
     end-grace: 5s
-    # How long a job's output stays in memory after the job has ended, for clients that connect
-    # late or again. After that they get the output from the database.
+    # For clients that connect late or again. After that they get the output from the database.
     keep-ended: 60s
-    # A job that has not ended and has had no output and no new client for this long is given
-    # up on, and its output is dropped from memory.
+    # A job that has not ended, with no output and no new client for this long, is given up on.
     max-idle: 15m
   jobs:
-    # The languages this API accepts. A worker needs a matching entry under
-    # gommage.sandbox.languages to run them.
+    # A worker needs a matching entry under gommage.sandbox.languages.
     languages: [python]
     max-code-bytes: 65536
     default-limits:
@@ -116,8 +104,8 @@ gommage:
       memory-mb: 1024
       timeout-sec: 60
   sessions:
-    # What a session can be started as, and the exec languages each one runs. A worker needs a
-    # matching entry under gommage.sandbox.sessions.environments to start it.
+    # Each with its exec languages. A worker needs a matching entry under
+    # gommage.sandbox.sessions.environments.
     environments:
       python: [python, shell]
     max-code-bytes: 65536
@@ -132,33 +120,25 @@ gommage:
       memory-mb: 1024
       idle-timeout-sec: 600
       max-lifetime-sec: 3600
-    # The time limit of one exec.
     exec-timeout:
       default-sec: 10
       max-sec: 60
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
-    # an exec may take to answer, waiting in line included.
+    # an exec may take to answer.
     max-waiting-execs: 4
-    # The largest file one upload may be. A worker also refuses a file that does not fit in what
-    # is left of the session's /workspace (gommage.sandbox.sessions.workspace-mb on the workers).
+    # A worker also refuses a file that does not fit in what is left of /workspace
+    # (gommage.sandbox.sessions.workspace-mb on the workers).
     max-file-mb: 64
   workers:
-    # A worker whose last heartbeat is older than this counts as gone: its sessions end and the
-    # jobs it was running fail, both as WORKER_LOST, and no new session is placed on it. Workers
-    # send one every 5 seconds (gommage.worker.heartbeat-every), so this is about three missed
-    # heartbeats. A job only counts as lost once it has been running this long, too.
+    # About three missed heartbeats (gommage.worker.heartbeat-every on the workers). A job only
+    # counts as lost once it has been running this long, too.
     gone-after: 15s
-    # How often the API looks for the sessions and running jobs of gone workers.
     lost-check-every: 10s
   mcp:
-    # How long run_code waits for its job to end. A job still running then comes back with its id
-    # and status so far, and the agent calls get_job for the result. This is under the 60 seconds
-    # that many MCP clients wait for a tool call, so the agent gets the id before its client gives
-    # up on the call.
+    # Under the 60 s many MCP clients wait for a tool call, so the agent gets the job's id before
+    # its client gives up. It then calls get_job for the result.
     max-wait: 50s
-    # How often run_code reads the job's row while it waits.
     poll-every: 200ms
-    # Web pages whose browser requests may reach /mcp, such as http://localhost:6274. Any other
-    # request that names an Origin gets 403, so a page cannot reach /mcp through DNS rebinding.
-    # Agents are not browsers and send no Origin, so they always get through.
+    # Such as http://localhost:6274. Any other request naming an Origin gets 403, so a page cannot
+    # reach /mcp through DNS rebinding. Agents send no Origin, so they always get through.
     allowed-origins: []

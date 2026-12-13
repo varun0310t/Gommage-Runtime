@@ -6,10 +6,7 @@ import io.gommage.jobstore.Job;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * The body of GET /api/v1/jobs/{id}: the job's status and, once it has finished, its result.
- * failureReason is set only when the status is FAILED.
- */
+/** The result fields are null until the job has finished. failureReason is set only for FAILED. */
 public record JobResponse(
         UUID id,
         JobStatus status,

@@ -10,11 +10,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Reads the output topic and hands every message to {@link JobStreams}.
- *
- * <p>A client watching a job can be connected to any API instance, so every instance has to see
- * every message. That is why each one reads the topic as a consumer group of its own. With a
- * shared group Kafka would give each message to one instance only.
+ * A client watching a job can be connected to any API instance, so each instance reads the topic in
+ * a consumer group of its own. A shared group would give each message to one instance only.
  */
 @Component
 class JobOutputListener {
@@ -29,10 +26,7 @@ class JobOutputListener {
         this.json = json;
     }
 
-    /**
-     * auto.offset.reset=latest: an instance that has just started reads from now on. Output from
-     * before it existed belongs to jobs nobody can be watching through it.
-     */
+    /** auto.offset.reset=latest: nobody can be watching older output through a new instance. */
     @KafkaListener(
             topics = Topics.JOB_OUTPUT,
             groupId = "sandbox-output-#{@apiInstanceId}",

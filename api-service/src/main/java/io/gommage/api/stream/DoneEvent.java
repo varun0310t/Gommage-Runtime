@@ -4,7 +4,7 @@ import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.jobstore.Job;
 
-/** The data of the done event, the last one on a stream: how the job ended. */
+/** The last event on a stream. */
 record DoneEvent(
         JobStatus status, FailureReason failureReason, Integer exitCode, Long durationMs, boolean outputTruncated) {
 

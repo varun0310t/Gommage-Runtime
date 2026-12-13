@@ -28,14 +28,9 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Builds what the tools answer with: JSON text, for the agent to read. Null fields are left out, to
- * keep the answer short: a job that has not ended has no exitCode, for one.
- *
- * <p>When a call goes wrong in a way the agent can fix, such as an unknown language or a session
- * that has ended, the answer is a tool error with the same message the REST API gives. Any other
- * exception is logged, and the agent gets a plain message only, because exception messages can name
- * hosts, ports and SQL. The MCP library would pass those messages on as they are, and would not log
- * them.
+ * A mistake the agent can fix, such as an unknown language, is a tool error with the REST API's
+ * message. Any other exception is logged, and the agent gets a plain message only: exception
+ * messages can name hosts, ports and SQL, and the MCP library would pass them on as they are.
  */
 @Component
 class ToolResults {
@@ -46,20 +41,20 @@ class ToolResults {
     private final Validator validator;
 
     ToolResults(JsonMapper json, Validator validator) {
-        // A copy of the application's mapper, so values are written as everywhere else, apart from
-        // the null fields.
+        // A copy of the application's mapper, so values are written as everywhere else. Null
+        // fields are left out, to keep the answers short.
         this.json = json.rebuild()
                 .changeDefaultPropertyInclusion(inclusion -> inclusion.withValueInclusion(JsonInclude.Include.NON_NULL))
                 .build();
         this.validator = validator;
     }
 
-    /** Does a tool's work and answers with what it returns, as JSON, or with a tool error. */
+    /** Answers with what the work returns, as JSON. */
     CallToolResult answer(Supplier<?> work) {
         return contents(() -> List.of(TextContent.builder(json.writeValueAsString(work.get())).build()));
     }
 
-    /** Does a tool's work and answers with the contents it returns, or with a tool error. */
+    /** Answers with the contents the work returns, as they are. */
     CallToolResult contents(Supplier<List<Content>> work) {
         try {
             return CallToolResult.builder().isError(false).content(work.get()).build();
@@ -82,12 +77,10 @@ class ToolResults {
     }
 
     /**
-     * Checks a request against the rules on its fields, such as @NotBlank and @Positive. The REST
-     * API checks the same rules with @Valid. The services leave them out and only check what the
-     * rules cannot, such as the maximum limits. The MCP library's own check, against the tool's
-     * input schema, lets a blank code or a timeoutSec of 0 through. So a tool checks them here.
+     * The rules on the request's fields, such as @NotBlank, which the REST API checks with @Valid.
+     * The MCP library's own check, against the input schema, lets a blank code or a timeoutSec of 0
+     * through.
      *
-     * @return the request, when it keeps every rule
      * @throws InvalidArgumentsException naming each field that breaks a rule
      */
     <T> T validated(T request) {
@@ -101,12 +94,7 @@ class ToolResults {
         return request;
     }
 
-    /**
-     * Reads an id that the agent passed as text.
-     *
-     * @param name the argument's name, for the error message
-     * @throws InvalidArgumentsException if the value is not a UUID
-     */
+    /** @param name the argument's name, for the error message */
     static UUID uuid(String name, String value) {
         try {
             return UUID.fromString(value == null ? "" : value.strip());

@@ -27,10 +27,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-/**
- * Turns exceptions into RFC 9457 problem responses (application/problem+json). The base class
- * covers Spring's own errors, such as malformed JSON or a path id that is not a UUID.
- */
+/** The base class covers Spring's own errors, such as malformed JSON or an id that is not a UUID. */
 @RestControllerAdvice
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
