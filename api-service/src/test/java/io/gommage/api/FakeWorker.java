@@ -20,18 +20,12 @@ import java.util.concurrent.Executors;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * A worker's internal port, faked with the JDK's HTTP server, for the tests of sessions. Records
- * every request. Answers a start with a container id, a delete with 204, and an exec with a
- * SUCCEEDED result, unless the test sets another answer. Serves and stores the session's files in
- * {@link #files}.
- *
- * <p>A test registers it in the workers table under its {@link #url()}, the way a real worker
- * registers, and the API then places sessions on it. Running real sessions is covered by the
- * worker's own tests.
+ * Answers a start with a container id, a delete with 204, and an exec with a SUCCEEDED result,
+ * unless the test sets another answer. A test registers it in the workers table under its
+ * {@link #url()}, and the API then places sessions on it.
  */
 public final class FakeWorker implements AutoCloseable {
 
-    /** The container id a start is answered with. */
     public static final String CONTAINER = "fake-container";
 
     /** The last change of every file it lists. */
@@ -48,16 +42,14 @@ public final class FakeWorker implements AutoCloseable {
     private final List<Received> received = new CopyOnWriteArrayList<>();
     private boolean stopped;
 
-    /** What a start is answered with. A test may set another answer. */
     public volatile Answer startAnswer = new Answer(201, "{\"containerId\": \"" + CONTAINER + "\"}");
 
-    /** What an exec is answered with. A test may set another answer. */
     public volatile Answer execAnswer = new Answer(200, SUCCEEDED);
 
     /** When set, what every request for files is answered with instead. */
     public volatile Answer fileAnswer;
 
-    /** The files in the session's /workspace, by path. A test may add some; uploads land here. */
+    /** By path. A test may add some; uploads land here. */
     public final Map<String, byte[]> files = new ConcurrentHashMap<>();
 
     public FakeWorker() {
@@ -75,7 +67,7 @@ public final class FakeWorker implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    /** Every request so far, oldest first. */
+    /** Oldest first. */
     public List<Received> received() {
         return received;
     }
@@ -148,7 +140,7 @@ public final class FakeWorker implements AutoCloseable {
         exchange.getResponseBody().write(body);
     }
 
-    /** Stops answering. A worker that cannot be reached, from then on. */
+    /** From then on, a worker that cannot be reached. */
     @Override
     public synchronized void close() {
         if (!stopped) {
@@ -158,11 +150,10 @@ public final class FakeWorker implements AutoCloseable {
         }
     }
 
-    /** One request the fake worker was sent. */
     public record Received(String method, String path, String body) {
     }
 
-    /** What the fake worker answers with. A null body is an empty answer. */
+    /** A null body is an empty answer. */
     public record Answer(int status, String body) {
     }
 }

@@ -6,10 +6,7 @@ import io.gommage.jobstore.Session;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * A session as the client sees it, in the answers to create and GET. endedAt and endReason are
- * set once the session has ended. expiresAt is when it ends at the latest.
- */
+/** endedAt and endReason are null until the session has ended. expiresAt is when it ends at the latest. */
 public record SessionResponse(
         UUID id,
         SessionStatus status,

@@ -65,11 +65,9 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The worker's session endpoints over real HTTP, with real session containers and a real
- * PostgreSQL and Kafka. Each test plays the part of the API: it inserts the session's row as
- * STARTING on this worker, asks the worker to start it, and marks the row ACTIVE with the
- * container id the worker answers with. Needs a running Docker daemon and the sandbox-python
- * image, which the Gradle test task builds first.
+ * Each test plays the API: it inserts the row as STARTING, asks the worker to start the session,
+ * and marks the row ACTIVE. Needs Docker and the sandbox-python image, which the Gradle test task
+ * builds first.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
@@ -120,7 +118,6 @@ class WorkerSessionTests {
     @Autowired
     private JsonMapper json;
 
-    /** The sessions a test placed, deleted after it whatever happened. */
     private final List<UUID> placed = new ArrayList<>();
 
     @AfterEach
@@ -493,7 +490,7 @@ class WorkerSessionTests {
         return new String(response.body(), StandardCharsets.UTF_8);
     }
 
-    /** Inserts a session's row as the API does when it places one: STARTING on the given worker. */
+    /** As the API does: STARTING on the given worker. */
     private UUID place(String environment, String workerId, int idleTimeoutSec, int maxLifetimeSec) {
         UUID id = rows.save(new Session(environment, 500, 256, idleTimeoutSec, maxLifetimeSec, workerId)).getId();
         placed.add(id);
@@ -506,7 +503,7 @@ class WorkerSessionTests {
         return id;
     }
 
-    /** Starts the session and marks its row ACTIVE, as the API does. Returns the container id. */
+    /** As the API does. */
     private String startAndActivate(UUID id) {
         HttpResponse<String> response = start(id);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
@@ -515,7 +512,6 @@ class WorkerSessionTests {
         return containerId;
     }
 
-    /** Asks the worker to start the session as its row describes it. */
     private HttpResponse<String> start(UUID id) {
         Session row = rows.findById(id).orElseThrow();
         StartSessionRequest request = new StartSessionRequest(

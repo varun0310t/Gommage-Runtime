@@ -32,14 +32,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 /**
- * The tools for sessions: sandboxes that keep running between runs, so the files one run writes in
- * /workspace are there for the next. start_session, run_in_session and end_session do what POST
- * /api/v1/sessions, POST /api/v1/sessions/{id}/exec and DELETE /api/v1/sessions/{id} do, through
- * the same SessionService. They are found and offered the way {@link JobTools} describes.
- *
- * <p>list_files and get_file let the agent look at the files. The bytes of a file the model need
- * not see go over the REST API instead, from the links these tools give: tool answers go through
- * the model's context, as text.
+ * Set up the way {@link JobTools} describes. Tool answers go through the model's context as text,
+ * so the bytes of a file the model need not see go over the REST API instead, from the links these
+ * tools give.
  */
 @Component
 public class SessionTools {
@@ -47,10 +42,9 @@ public class SessionTools {
     /** The environment of a session that asks for none. The REST API has no default: it needs one. */
     private static final String DEFAULT_ENVIRONMENT = "python";
 
-    /** get_file shows an image of up to this size. */
     static final int MAX_IMAGE_MB = 1;
 
-    /** get_file shows a text file of up to this size. Its text goes into the model's context. */
+    /** Small, because the text goes into the model's context. */
     static final int MAX_TEXT_KB = 64;
 
     private static final int MAX_IMAGE_BYTES = MAX_IMAGE_MB * 1024 * 1024;
@@ -216,10 +210,7 @@ public class SessionTools {
         return SessionResult.of(session, new TreeSet<>(languages), filesUrl(session.getId()));
     }
 
-    /**
-     * Reads the file, unless it is too large for get_file to show. Then nothing is read, the
-     * connection to the worker is ended, and the rest of the file is not sent.
-     */
+    /** A file too large to show is not read: the connection to the worker is ended, and the rest is not sent. */
     private static Download read(long size, InputStream content) throws IOException {
         if (size > MAX_IMAGE_BYTES) {
             return new Download(size, null);
@@ -228,7 +219,7 @@ public class SessionTools {
         return bytes.length > MAX_IMAGE_BYTES ? new Download(size, null) : new Download(bytes.length, bytes);
     }
 
-    /** The image type, told from the file's first bytes, so it always matches what the model gets. */
+    /** From the file's first bytes, not its name, so it always matches what the model gets. */
     private static String imageType(byte[] content) {
         for (Map.Entry<String, byte[]> signature : IMAGE_SIGNATURES.entrySet()) {
             if (Arrays.equals(content, 0, Math.min(content.length, signature.getValue().length),
@@ -242,7 +233,7 @@ public class SessionTools {
         return webp ? "image/webp" : null;
     }
 
-    /** The file's text, or null if it is too large or not UTF-8 text. */
+    /** Null if too large or not UTF-8. */
     private static String text(byte[] content) {
         if (content.length > MAX_TEXT_BYTES) {
             return null;
@@ -261,10 +252,7 @@ public class SessionTools {
         }
     }
 
-    /**
-     * A link to download the file from, with a curl command to do it. Both carry the file's name,
-     * which the code in the session chose, so in the command they are quoted for the shell.
-     */
+    /** The code in the session chose the file's name, so it is quoted for the shell in the curl command. */
     private static List<Content> link(UUID id, String file, long size) {
         String url = filesUrl(id) + "/" + WorkspacePaths.inUrl(file);
         String name = file.substring(file.lastIndexOf('/') + 1);
@@ -276,8 +264,8 @@ public class SessionTools {
     }
 
     /**
-     * The REST address of the session's files, on the host and port the agent called this API on.
-     * Tool calls run on the thread of their HTTP request, so that request is at hand.
+     * On the host and port the agent called this API on. Tool calls run on the thread of their HTTP
+     * request, so that request is at hand.
      */
     private static String filesUrl(UUID id) {
         return ServletUriComponentsBuilder.fromCurrentContextPath()
@@ -291,7 +279,7 @@ public class SessionTools {
         return "'" + value.replace("'", "'\\''") + "'";
     }
 
-    /** @param content the whole file, or null if it is too large to show */
+    /** @param content null if the file is too large to show */
     private record Download(long size, byte[] content) {
     }
 }

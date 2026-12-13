@@ -13,11 +13,7 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * One row of the sessions table. A session is created as STARTING on the worker chosen for it;
- * every change after that is made by an update query in {@link SessionRepository} that checks the
- * current status, so this class has no setters.
- */
+/** No setters: after STARTING, every change is an update query in {@link SessionRepository}. */
 @Entity
 @Table(name = "sessions")
 public class Session {
@@ -30,11 +26,11 @@ public class Session {
     @Column(nullable = false)
     private SessionStatus status;
 
-    /** Why the session ended. Null until it has. */
+    /** Null until ENDED. */
     @Enumerated(EnumType.STRING)
     private SessionEndReason endReason;
 
-    /** What the session was started as, such as "python": an image and the exec kinds it runs. */
+    /** Such as "python": an image and the languages it runs. */
     @Column(nullable = false)
     private String environment;
 
@@ -50,17 +46,17 @@ public class Session {
     @Column(nullable = false)
     private int maxLifetimeSec;
 
-    /** The worker that holds the session. Set from the start, so it reserves room there. */
+    /** Set from the start, so the session reserves room on its worker before its container exists. */
     @Column(nullable = false)
     private String workerId;
 
-    /** The Docker container. Null while the session is STARTING. */
+    /** Null while STARTING. */
     private String containerId;
 
     @Column(nullable = false)
     private Instant createdAt;
 
-    /** When the last exec finished, or when the session became ACTIVE if it has had none. */
+    /** The last exec or file request, or when it became ACTIVE. */
     private Instant lastUsedAt;
 
     private Instant endedAt;
@@ -69,7 +65,6 @@ public class Session {
         // for JPA
     }
 
-    /** A new session, about to be started on the given worker. */
     public Session(
             String environment, int cpuMillicores, int memoryMb, int idleTimeoutSec, int maxLifetimeSec, String workerId) {
         this.status = SessionStatus.STARTING;
@@ -82,7 +77,6 @@ public class Session {
         this.createdAt = Instant.now();
     }
 
-    /** When the session reaches its maximum lifetime and is ended, unless it ends sooner. */
     public Instant expiresAt() {
         return createdAt.plusSeconds(maxLifetimeSec);
     }

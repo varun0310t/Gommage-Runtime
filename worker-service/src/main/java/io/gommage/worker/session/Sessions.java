@@ -46,32 +46,16 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * The sessions this worker holds. Starts their containers, runs their execs one at a time, and
- * ends them.
+ * The API owns the session's row. This worker only writes when the session was last used, and the
+ * reason when it ends a session itself: IDLE_TIMEOUT, MAX_LIFETIME, CRASHED or WORKER_LOST.
  *
- * <p>The API owns the session's row: it inserts it as STARTING, marks it ACTIVE once this worker
- * has started the container, and ends it as CLOSED when the client deletes it. This worker writes
- * to the row in two cases only: the last time the session was used, and the reason when it ends a
- * session itself (IDLE_TIMEOUT, MAX_LIFETIME, CRASHED, WORKER_LOST).
- *
- * <p>Execs to one session wait in line and run one at a time, in the order they came. Execs to
- * different sessions run side by side. At most one exec runs and {@code max-waiting-execs} wait
- * per session; one more gets 429.
- *
- * <p>Listing, reading and writing the files in /workspace does not wait in that line, so a file
- * can be read while an exec runs. Each counts as use of the session.
- *
- * <p>Every {@code session-check-every} a check ends the sessions that are past their maximum
- * lifetime, idle for their idle timeout, or whose container has died. It also drops the sessions
- * the API has ended, removing their containers.
+ * <p>Execs to one session take turns, in the order they came. File requests do not wait in that
+ * line, so a file can be read while an exec runs.
  */
 @Component
 public class Sessions {
 
-    /**
-     * How much longer than its maximum lifetime a session's container lives. The check here ends
-     * the session on time; the container's own limit is a backstop for when this worker is gone.
-     */
+    /** The check here ends a session on time. The container's own limit is a backstop for when this worker is gone. */
     static final int CONTAINER_EXTRA_LIFETIME_SEC = 60;
 
     private static final Logger log = LoggerFactory.getLogger(Sessions.class);
@@ -84,16 +68,15 @@ public class Sessions {
     private final int maxWaitingExecs;
     private final long maxUploadBytes;
 
-    /** The sessions whose container is running. */
     private final Map<UUID, Held> held = new ConcurrentHashMap<>();
 
-    /** The sessions whose container is being started. Guarded by "this". */
+    /** Guarded by "this". */
     private final Set<UUID> starting = new HashSet<>();
 
     /** Guarded by "this". */
     private boolean shuttingDown;
 
-    /** Whether a session check is running, so that two never overlap. */
+    /** So two checks never overlap. */
     private final AtomicBoolean checking = new AtomicBoolean();
 
     public Sessions(
@@ -113,14 +96,6 @@ public class Sessions {
 
     // ---- starting ---------------------------------------------------------------------------
 
-    /**
-     * Starts the session's container and holds the session. Returns once the container runs.
-     *
-     * @throws InvalidSessionRequestException if the environment is unknown or a limit is below 1
-     * @throws AlreadyStartedException if this worker is already starting or holding this session
-     * @throws NoRoomException if this worker already holds max-sessions, or is shutting down
-     * @throws StartFailedException if the container could not be started
-     */
     public StartSessionResponse start(StartSessionRequest request) {
         validate(request);
         UUID id = request.sessionId();
@@ -195,16 +170,6 @@ public class Sessions {
 
     // ---- execs ------------------------------------------------------------------------------
 
-    /**
-     * Runs one exec in the session and returns once it has ended, whatever its exit code. Waits
-     * first while earlier execs of the session run.
-     *
-     * @throws NotHeldHereException if this worker does not hold the session and it has not ended
-     * @throws InvalidSessionRequestException if the session's environment has no such exec
-     *     language, or the request breaks another rule
-     * @throws SessionBusyException if one exec is running and max-waiting-execs are waiting
-     * @throws SessionEndedException if the session has ended, or ends while this exec waits or runs
-     */
     public ExecResult exec(UUID id, ExecRequest request) {
         Held session = held.get(id);
         if (session == null) {
@@ -310,14 +275,13 @@ public class Sessions {
         return onFiles(id, () -> sandbox.listFiles(id));
     }
 
-    /** @throws MissingFileException if there is no file at the path */
     public WorkspaceFile fileInfo(UUID id, String path) {
         return onFiles(id, () -> sandbox.fileInfo(id, path));
     }
 
     /**
-     * Writes exactly as many bytes as the file had when {@link #fileInfo} looked, because that
-     * length has already gone to the client. A file that grew since is cut there.
+     * Exactly as many bytes as {@link #fileInfo} saw, because that length has already gone to the
+     * client. A file that grew since is cut there.
      *
      * @throws IOException if the file got shorter since
      */
@@ -328,21 +292,12 @@ public class Sessions {
         }
     }
 
-    /**
-     * Writes the stream to the file, creating its folders and replacing a file already there.
-     *
-     * @throws UploadTooLargeException if the stream is larger than all of /workspace, or does not
-     *     fit in the space left there
-     */
     public WorkspaceFile writeFile(UUID id, String path, InputStream content) {
         long size = onFiles(id, () -> sandbox.writeFile(id, path, content, maxUploadBytes));
         return new WorkspaceFile(WorkspacePaths.normalize(path), WorkspaceFile.Type.FILE, size, Instant.now());
     }
 
-    /**
-     * Runs one file operation on a session this worker holds, with the same 404 and 409 as an
-     * exec, and turns the sandbox's exceptions into this worker's.
-     */
+    /** With the same 404 and 409 as an exec. */
     private <T> T onFiles(UUID id, FileWork<T> work) {
         Held session = held.get(id);
         if (session == null) {
@@ -383,9 +338,8 @@ public class Sessions {
     // ---- ending -----------------------------------------------------------------------------
 
     /**
-     * Removes the session's container and forgets the session. An exec still running in it is
-     * stopped, and it gets 409 CLOSED like the execs waiting. Does not write the row: the API has
-     * already ended it as CLOSED. Does nothing more when this worker does not hold the session.
+     * A running exec is stopped and gets 409 CLOSED, like the waiting ones. Does not write the row:
+     * the API has already ended it.
      */
     public void delete(UUID id) {
         Held session = held.get(id);
@@ -403,14 +357,8 @@ public class Sessions {
     }
 
     /**
-     * Ends the sessions that are due. First drops the sessions whose row the API has ended. Then,
-     * for each session still held: past its maximum lifetime it ends as MAX_LIFETIME, even with an
-     * exec running; with no exec running or waiting for longer than its idle timeout it ends as
-     * IDLE_TIMEOUT; with its container not running it ends as CRASHED.
-     *
-     * <p>At a fixed rate, so each check runs on a thread of its own. Spring runs fixed-delay tasks
-     * on its one scheduler thread, where a check stuck on a slow Docker would hold up the heartbeat
-     * as well. A check that comes due while the last one still runs is skipped.
+     * At a fixed rate, so each check gets a thread of its own: on Spring's one scheduler thread, a
+     * check stuck on a slow Docker would hold up the heartbeat too.
      */
     @Scheduled(fixedRateString = "${gommage.worker.session-check-every:30s}")
     void check() {
@@ -453,10 +401,8 @@ public class Sessions {
     }
 
     /**
-     * Drops the sessions whose row is no longer STARTING or ACTIVE, such as one the API ended as
-     * CLOSED when its delete did not reach this worker, or as WORKER_LOST after a late heartbeat.
-     * Removes the container and leaves the row as it is. A row that is missing altogether is left
-     * to the idle and lifetime checks.
+     * Such as one the API ended as CLOSED when its delete did not reach this worker, or as
+     * WORKER_LOST after a late heartbeat. A missing row is left to the idle and lifetime checks.
      */
     private void dropThoseEndedByTheApi() {
         List<Session> rows;
@@ -479,7 +425,7 @@ public class Sessions {
         }
     }
 
-    /** On shutdown, ends every session as WORKER_LOST. Nobody could reach them afterwards. */
+    /** Nobody could reach them afterwards. */
     @EventListener(ContextClosedEvent.class)
     void endAllOnShutdown() {
         synchronized (this) {
@@ -492,7 +438,7 @@ public class Sessions {
         }
     }
 
-    /** For a session the caller has just marked as ended: removes it, then writes why. */
+    /** For a session the caller has just marked as ended. */
     private void end(Held session, SessionEndReason reason) {
         sandbox.destroy(session.id());
         held.remove(session.id(), session);
@@ -511,12 +457,10 @@ public class Sessions {
 
     // ---- for tests --------------------------------------------------------------------------
 
-    /** Whether this worker holds the session, with its container running. */
     boolean holds(UUID id) {
         return held.containsKey(id);
     }
 
-    /** How many execs of the session are running or waiting. 0 when the session is not held. */
     int execsInLine(UUID id) {
         Held session = held.get(id);
         return session == null ? 0 : session.execs.get();
@@ -526,23 +470,21 @@ public class Sessions {
         return names.stream().sorted().toList();
     }
 
-    /** What this worker knows about one session while it holds it. */
     private static final class Held {
 
         private final StartSessionRequest request;
         private final Instant createdAt;
         private volatile Instant lastUsedAt;
 
-        /** Execs wait here for their turn. Fair, so they run in the order they came. */
+        /** Fair, so execs run in the order they came. */
         final ReentrantLock line = new ReentrantLock(true);
 
-        /** The execs running or waiting. */
         final AtomicInteger execs = new AtomicInteger();
 
-        /** The file operations running. A long download keeps the session from going idle. */
+        /** A long download keeps the session from going idle. */
         final AtomicInteger fileOps = new AtomicInteger();
 
-        /** Why the session ended. Null while it has not. The first reason set stays. */
+        /** The first reason set stays. */
         private final AtomicReference<SessionEndReason> endReason = new AtomicReference<>();
 
         Held(StartSessionRequest request, Instant createdAt) {
@@ -575,11 +517,7 @@ public class Sessions {
             return endReason.get();
         }
 
-        /**
-         * Ends the session for the given reason, unless it has already ended.
-         *
-         * @return true if this call ended it. Only that caller goes on to remove it.
-         */
+        /** @return true if this call ended it. Only that caller goes on to remove it. */
         boolean markEnded(SessionEndReason reason) {
             return endReason.compareAndSet(null, reason);
         }

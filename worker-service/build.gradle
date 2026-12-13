@@ -13,8 +13,7 @@ dependencies {
     implementation libs.spring.boot.starter.jackson
 
     testImplementation libs.spring.boot.starter.test
-    // Tests start throwaway PostgreSQL and Kafka containers and run real jobs, so they need a
-    // running Docker daemon.
+    // The tests run real jobs, so they need a running Docker daemon.
     testImplementation libs.spring.boot.testcontainers
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.kafka

@@ -8,31 +8,24 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * The rules for a path to a file in a session's /workspace, as a client names it: relative to
- * /workspace, such as data/sales.csv. The API checks them before it passes a request on, and the
- * worker checks them again.
- *
- * <p>The file is read and written inside the session's container, as its unprivileged user, so a
- * path could only ever reach the container's own files. The rules keep it inside /workspace too,
- * so a client cannot even ask for anything else.
+ * Files are read and written inside the container as its unprivileged user, so a path can only
+ * ever reach the container's own files. These rules keep it inside /workspace as well. The API
+ * checks them, and the worker again.
  */
 public final class WorkspacePaths {
 
-    /** Where a session's files are, inside its container. */
     public static final String WORKSPACE = "/workspace";
 
-    /** The longest path a client may name. */
     public static final int MAX_LENGTH = 1024;
 
     private WorkspacePaths() {
     }
 
     /**
-     * The path in its plain form: empty parts and "." parts are dropped, so "./data//sales.csv"
-     * becomes "data/sales.csv".
+     * "./data//sales.csv" becomes "data/sales.csv".
      *
      * @throws InvalidWorkspacePathException if the path is blank, too long, absolute, contains ".."
-     *     or the NUL character, or names /workspace itself
+     *     or NUL, or names /workspace itself
      */
     public static String normalize(String path) {
         if (path == null || path.isBlank()) {
@@ -63,21 +56,14 @@ public final class WorkspacePaths {
         return String.join("/", parts);
     }
 
-    /**
-     * The path inside the container, such as /workspace/data/sales.csv.
-     *
-     * @throws InvalidWorkspacePathException as for {@link #normalize}
-     */
+    /** Such as /workspace/data/sales.csv. */
     public static String inWorkspace(String path) {
         return WORKSPACE + "/" + normalize(path);
     }
 
     /**
-     * The path as it goes in a URL, such as plots/my%20plot.png. Each part is encoded on its own, so
-     * the slashes stay, and so is every character that means something in a URL: "?" and "#", and
-     * ";", which Spring takes for the start of a path parameter and would cut off.
-     *
-     * @throws InvalidWorkspacePathException as for {@link #normalize}
+     * Such as plots/my%20plot.png. Each part is encoded on its own, so the slashes stay. So is ";",
+     * which Spring takes for the start of a path parameter and cuts off.
      */
     public static String inUrl(String path) {
         return Arrays.stream(normalize(path).split("/"))

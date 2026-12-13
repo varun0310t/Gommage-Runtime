@@ -40,9 +40,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Runs the whole worker against a real PostgreSQL, a real Kafka and real job containers. Each
- * test plays the part of the API: it stores a job and puts its id on the jobs topic. Needs a
- * running Docker daemon and the sandbox-python image, which the Gradle test task builds first.
+ * Each test plays the API: it stores a job and puts its id on the jobs topic. Needs Docker and the
+ * sandbox-python image, which the Gradle test task builds first.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -373,12 +372,12 @@ class WorkerTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** A Python job with default limits, not saved yet. */
+    /** Not saved yet. */
     private static Job python(String code) {
         return new Job("python", code, null, 500, 256, 10);
     }
 
-    /** Stores the job and puts its id on the jobs topic, as the API does. */
+    /** As the API does. */
     private UUID submit(Job job) {
         UUID id = jobs.save(job).getId();
         send(id);
@@ -389,15 +388,12 @@ class WorkerTests {
         kafka.send(Topics.JOBS, jobId.toString(), json.writeValueAsString(new JobMessage(jobId)));
     }
 
-    /** Sends to one chosen partition, to control what a single consumer thread sees and in what order. */
+    /** To control what a single consumer thread sees, and in what order. */
     private void sendTo(int partition, UUID jobId) {
         kafka.send(Topics.JOBS, partition, jobId.toString(), json.writeValueAsString(new JobMessage(jobId)));
     }
 
-    /**
-     * Runs a job through the given partition and waits for it. A partition is read in order, so
-     * when this returns, every message sent to that partition before it has been dealt with.
-     */
+    /** A partition is read in order, so once this returns, every earlier message on it has been dealt with. */
     private void runAMarkerJobOn(int partition) {
         UUID marker = jobs.save(python("print('marker')")).getId();
         sendTo(partition, marker);
@@ -416,7 +412,6 @@ class WorkerTests {
         return jobs.findById(id).orElseThrow();
     }
 
-    /** Waits for the END message of the job and returns everything on the output topic about it. */
     private List<JobOutputMessage> awaitEnd(UUID jobId) {
         await().atMost(PATIENCE).until(() -> outputOf(jobId).stream().anyMatch(m -> m.kind() == Kind.END));
         List<JobOutputMessage> messages = outputOf(jobId);
@@ -431,7 +426,6 @@ class WorkerTests {
                 .collect(Collectors.joining());
     }
 
-    /** Reads the output topic from the start and returns the messages about the job, in order. */
     private List<JobOutputMessage> outputOf(UUID jobId) {
         Map<String, Object> settings = Map.of(
                 "bootstrap.servers", String.join(",", kafkaConnection.getBootstrapServers()),
@@ -456,7 +450,7 @@ class WorkerTests {
         return messages;
     }
 
-    /** How many containers exist for the job right now, running or stopped. */
+    /** Running or stopped. */
     private int containersOf(UUID jobId) {
         return docker.listContainersCmd()
                 .withShowAll(true)

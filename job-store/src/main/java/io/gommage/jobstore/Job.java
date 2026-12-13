@@ -14,10 +14,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * One row of the jobs table. A job is created as QUEUED; every change after that is made by an
- * update query in {@link JobRepository} that checks the current status, so this class has no
- * setters. The table also has a container_id column, which is mapped when the code that uses it
- * exists.
+ * No setters: after QUEUED, every change is an update query in {@link JobRepository} that checks
+ * the current status. The table's container_id column is left unmapped until something uses it.
  */
 @Entity
 @Table(name = "jobs")
@@ -71,10 +69,9 @@ public class Job {
 
     private Instant finishedAt;
 
-    /** The worker that claimed the job. Null while the job is QUEUED. */
+    /** Null while QUEUED. */
     private String workerId;
 
-    /** How many times a worker has claimed the job. */
     @Column(nullable = false)
     private int attempt;
 
@@ -82,7 +79,6 @@ public class Job {
         // for JPA
     }
 
-    /** A new job, waiting to run. */
     public Job(String language, String code, String stdin, int cpuMillicores, int memoryMb, int timeoutSec) {
         this.status = JobStatus.QUEUED;
         this.language = language;

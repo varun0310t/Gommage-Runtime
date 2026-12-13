@@ -1,9 +1,8 @@
-# Runtime image for Python jobs. One container is started from it per job and destroyed afterwards.
+# For Python jobs and sessions. It holds no code, so one build serves them all.
 #
 # Build:  docker build -t sandbox-python images/python
 #
-# The job's code is mounted read-only at /job and run as main.py. The image holds no job code
-# itself, so one build serves every job.
+# Debian-based, so it has the GNU find, stat and cp that a session's file requests need.
 FROM python:3.14-slim
 
 # The root filesystem is read-only at run time, so Python must not try to write .pyc files next
@@ -13,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp
 
-# Mount point for the job directory.
+# A job's code is mounted here, read-only.
 RUN mkdir /job
 WORKDIR /job
 

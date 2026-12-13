@@ -12,12 +12,8 @@ import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Turns away requests to the MCP endpoint that come from a web page whose origin is not allowed.
- * The MCP spec requires this of HTTP servers: through DNS rebinding, a page open in the user's
- * browser could reach a server on localhost and run code through it.
- *
- * <p>A browser names the page's origin in the Origin header. Agents and other programs send none,
- * so they always get through.
+ * The MCP spec requires this: through DNS rebinding, a page open in the user's browser could reach
+ * a server on localhost and run code through it. Agents send no Origin, so they always get through.
  */
 public class OriginCheckFilter extends OncePerRequestFilter {
 

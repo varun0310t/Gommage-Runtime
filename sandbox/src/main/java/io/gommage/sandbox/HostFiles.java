@@ -14,11 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Folders and files on the host that are mounted into sandbox containers.
- *
- * <p>The permissions are set by hand because the container's user is not the user of this
- * process and must still be able to read what is written here, whatever the umask of this
- * process is.
+ * Permissions are set by hand: the container's user is not this process's user, and must be able
+ * to read what is written here whatever this process's umask is.
  */
 final class HostFiles {
 
@@ -37,12 +34,7 @@ final class HostFiles {
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
     }
 
-    /**
-     * Copies the stream into the file, readable by the container's user.
-     *
-     * @return how many bytes were written
-     * @throws FileTooLargeException if the stream holds more than maxBytes. The file is deleted.
-     */
+    /** @throws FileTooLargeException if the stream holds more than maxBytes. The file is deleted. */
     static long writeReadableFile(Path file, InputStream content, long maxBytes)
             throws IOException, FileTooLargeException {
         long written = 0;
@@ -65,7 +57,7 @@ final class HostFiles {
         return written;
     }
 
-    /** Deletes the folder and everything in it. Logs instead of failing, so cleanup always goes on. */
+    /** Logs instead of failing, so cleanup always goes on. */
     static void deleteTree(Path dir) {
         if (!Files.exists(dir)) {
             return;
@@ -83,7 +75,7 @@ final class HostFiles {
         }
     }
 
-    /** Deletes one file. Logs instead of failing. */
+    /** Logs instead of failing. */
     static void deleteFile(Path file) {
         try {
             Files.deleteIfExists(file);

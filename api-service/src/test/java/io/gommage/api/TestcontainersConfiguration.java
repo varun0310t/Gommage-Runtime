@@ -6,10 +6,7 @@ import org.springframework.context.annotation.Bean;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/**
- * Starts throwaway PostgreSQL and Kafka containers for a test and points the application at them.
- * Import it into any test that starts the application. Needs a running Docker daemon.
- */
+/** For any test that starts the application. */
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
 

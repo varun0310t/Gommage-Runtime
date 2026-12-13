@@ -14,34 +14,27 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Every status change is one UPDATE that names the status it expects to find. If the job is no
- * longer in that status, the update changes no rows and returns 0, and the caller backs off. That
- * is what keeps a job from running twice and a final status from being overwritten, even with
- * several workers and a queue that can deliver a job more than once.
+ * Every status change is one UPDATE that names the status it expects. If the job has moved on, it
+ * changes no rows and returns 0, and the caller backs off. That keeps a job from running twice and
+ * a final status from being overwritten, with several workers and a queue that may deliver a job
+ * more than once.
  */
 public interface JobRepository extends JpaRepository<Job, UUID> {
 
     Page<Job> findByStatus(JobStatus status, Pageable pageable);
 
-    /** The ids of the jobs that are QUEUED or RUNNING. */
     @Query("select j.id from Job j where j.status in (QUEUED, RUNNING)")
     List<UUID> findUnfinishedIds();
 
-    /** The ids of the jobs the given worker claimed and has not finished. */
     @Query("select j.id from Job j where j.status = RUNNING and j.workerId = :workerId")
     List<UUID> findRunningIdsOfWorker(String workerId);
 
-    /** Of the given jobs, the ids of those that reached a final status before the given moment. */
     @Query("select j.id from Job j where j.id in :ids and j.finishedAt < :before")
     List<UUID> findIdsFinishedBefore(Collection<UUID> ids, Instant before);
 
     /**
-     * The RUNNING jobs whose worker counts as gone: it has sent no heartbeat since the given
-     * moment, or has no row in the workers table at all.
-     *
-     * <p>Only jobs claimed before that moment too. A worker writes its row before it takes any
-     * job, but when that write fails it only tries again at its next heartbeat, and its first
-     * jobs must not count as lost in the meantime.
+     * Only jobs claimed before seenBefore: a worker whose first registration failed retries at its
+     * next heartbeat, and its first jobs must not count as lost in the meantime.
      */
     @Query("""
             select j.id as id, j.workerId as workerId
@@ -51,11 +44,6 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             """)
     List<LostJob> findLostRunning(Instant seenBefore);
 
-    /**
-     * Takes a QUEUED job for running, in the name of one worker.
-     *
-     * @return 1 if this call took the job, 0 if it was not QUEUED any more
-     */
     @Modifying
     @Transactional
     @Query("""
@@ -65,11 +53,6 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             """)
     int claim(UUID id, String workerId, Instant now);
 
-    /**
-     * Writes the final status and result of a job the given worker is running.
-     *
-     * @return 1 if the result was written, 0 if the job was not RUNNING for that worker any more
-     */
     @Modifying
     @Transactional
     @Query("""
@@ -91,12 +74,7 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             Long durationMs,
             Instant now);
 
-    /**
-     * Cancels a job that has not finished. A QUEUED job then never runs. A RUNNING job is stopped
-     * separately; its result is dropped, because {@link #finish} only writes to a RUNNING job.
-     *
-     * @return 1 if the job was cancelled, 0 if it had already finished
-     */
+    /** A RUNNING job is stopped separately. Its result is dropped: {@link #finish} only writes to RUNNING. */
     @Modifying
     @Transactional
     @Query("""
@@ -106,12 +84,7 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             """)
     int cancel(UUID id, Instant now);
 
-    /**
-     * Fails a job whose worker stopped while running it. Called by that worker when it starts
-     * again, and by the API when the worker has sent no heartbeat for a while.
-     *
-     * @return 1 if the job was failed, 0 if it was not RUNNING for that worker any more
-     */
+    /** Called by the worker when it starts again, and by the API when the worker has gone silent. */
     @Modifying
     @Transactional
     @Query("""

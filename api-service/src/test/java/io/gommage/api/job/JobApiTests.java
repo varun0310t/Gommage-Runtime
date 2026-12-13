@@ -37,13 +37,11 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Runs the API against a real PostgreSQL and a real Kafka: controller, validation, JPA, the
- * Flyway migrations and the messages it sends. There is no worker here, so no job ever runs;
- * where a test needs a job that is running or finished, it writes that status to the database
- * the way a worker would. Running jobs is covered by the worker's own tests.
+ * No worker here, so no job ever runs: where a test needs a running or finished job, it writes that
+ * status the way a worker would.
  *
- * <p>The API's lost-worker check is set to run only after an hour. The jobs these tests claim name
- * a worker that has no row, so the check would fail them as WORKER_LOST.
+ * <p>The lost-worker check runs only after an hour: the jobs these tests claim name a worker that
+ * has no row, so the check would fail them as WORKER_LOST.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -302,7 +300,7 @@ class JobApiTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** A request body that runs the given Python code with default limits. */
+    /** With default limits. */
     private String python(String code) {
         return json.writeValueAsString(new SubmitJobRequest("python", code, null, null));
     }
@@ -323,12 +321,12 @@ class JobApiTests {
         return JsonPath.read(get(id).getResponse().getContentAsString(), "$.status");
     }
 
-    /** Does what a worker does when it takes a job. */
+    /** As a worker does. */
     private void claim(String id) {
         assertThat(jobs.claim(uuid(id), WORKER, Instant.now())).isEqualTo(1);
     }
 
-    /** Does what a worker does for a job that ran and printed hello. */
+    /** As a worker does for a job that printed hello. */
     private void succeed(String id) {
         claim(id);
         assertThat(jobs.finish(uuid(id), WORKER, JobStatus.SUCCEEDED, null, 0, "hello\n", "", false, 12L, Instant.now()))
@@ -344,9 +342,8 @@ class JobApiTests {
     }
 
     /**
-     * Reads the topic from the start and returns the values of the messages keyed by the job id.
-     * The API waits for the broker to store a message before it answers, so by the time a test
-     * calls this, the message is there to be read.
+     * The API waits for the broker to store a message before it answers, so by the time a test calls
+     * this, the message is there.
      */
     private List<String> messagesAbout(String topic, String jobId) {
         Map<String, Object> settings = Map.of(

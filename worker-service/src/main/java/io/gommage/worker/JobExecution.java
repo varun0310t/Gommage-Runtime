@@ -19,10 +19,6 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.stereotype.Component;
 
-/**
- * Takes one job from QUEUED to a final status: claims it, runs it in the sandbox, stores the
- * result. While the job runs, its output is also sent on for anyone watching it live.
- */
 @Component
 public class JobExecution implements ApplicationListener<ContextClosedEvent> {
 
@@ -33,7 +29,6 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
     private final OutputPublisher outputs;
     private final String workerId;
 
-    /** The jobs this worker is running right now. */
     private final Set<UUID> running = ConcurrentHashMap.newKeySet();
 
     private volatile boolean shuttingDown;
@@ -47,12 +42,10 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
     }
 
     /**
-     * Runs the job, unless it is not QUEUED any more. That happens when Kafka delivers a job a
-     * second time, when another worker already took it, or when it was cancelled while waiting.
-     * In all three cases the claim changes no rows and the job is skipped.
+     * Skips a job that is not QUEUED any more: delivered twice, taken by another worker, or
+     * cancelled while it waited.
      *
-     * @throws IllegalStateException if this worker is shutting down. The message then stays
-     *     unconfirmed and Kafka delivers it again later.
+     * @throws IllegalStateException while shutting down, so Kafka delivers the job again later
      */
     public void run(UUID jobId) {
         if (shuttingDown) {
@@ -100,10 +93,7 @@ public class JobExecution implements ApplicationListener<ContextClosedEvent> {
         }
     }
 
-    /**
-     * On shutdown, stops the jobs that are running. Each one is recorded as failed with
-     * WORKER_LOST before the application has finished closing.
-     */
+    /** Each stopped job is recorded as WORKER_LOST before the application has finished closing. */
     @Override
     public void onApplicationEvent(ContextClosedEvent event) {
         shuttingDown = true;

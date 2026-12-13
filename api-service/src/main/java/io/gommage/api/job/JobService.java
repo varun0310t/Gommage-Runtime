@@ -37,14 +37,9 @@ public class JobService {
     }
 
     /**
-     * Stores the job as QUEUED, then hands its id to the workers through Kafka.
-     *
-     * <p>The two steps cannot be one transaction, because PostgreSQL and Kafka are separate
-     * systems. The row is committed first, so a worker that gets the message always finds the
-     * job. If the message cannot be sent, the row is removed again and the caller gets an error,
-     * so no job is left QUEUED with nobody coming for it.
-     *
-     * @throws QueueUnavailableException if the job could not be handed to the workers
+     * PostgreSQL and Kafka cannot share a transaction. The row is committed first, so a worker that
+     * gets the message always finds the job. If the message cannot be sent, the row is removed
+     * again, so no job is left QUEUED with nobody coming for it.
      */
     public Job submit(SubmitJobRequest request) {
         if (!languages.contains(request.language())) {
@@ -81,13 +76,7 @@ public class JobService {
         return job;
     }
 
-    /**
-     * Cancels a job that is QUEUED or RUNNING. The status changes at once. The workers are then
-     * told, so the one running the job stops its container.
-     *
-     * @throws JobNotFoundException if there is no such job
-     * @throws JobAlreadyFinishedException if the job already has a final status
-     */
+    /** The status changes at once. The worker running the job is told afterwards, to stop its container. */
     public Job cancel(UUID id) {
         get(id);
         if (jobs.cancel(id, Instant.now()) == 0) {
@@ -112,7 +101,7 @@ public class JobService {
         return jobs.findById(id).orElseThrow(() -> new JobNotFoundException(id));
     }
 
-    /** One page of jobs, newest first. A null status means every status. */
+    /** Newest first. A null status means every status. */
     @Transactional(readOnly = true)
     public Page<Job> list(JobStatus status, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));

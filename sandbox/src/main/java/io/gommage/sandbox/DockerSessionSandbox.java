@@ -37,53 +37,32 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Runs each session in a Docker container that stays up between execs. Each exec is a
- * {@code docker exec} into that container.
+ * Each exec is a {@code docker exec} into a container that stays up. /workspace is a tmpfs where
+ * files carry over. /exec is the session's host folder, read-only, where each exec's code is
+ * written, as for jobs.
  *
- * <p>The container has the same restrictions as a job container. On top of that:
+ * <p>The container's main process is {@code sleep}, so it stops and removes itself at the end of
+ * its lifetime, even when its worker is gone.
  *
- * <ul>
- *   <li>/workspace is a writable folder held in memory, the working directory of every exec. This
- *       is where files carry over from one exec to the next.
- *   <li>/exec is the session's folder on the host, mounted read-only. The code and stdin of each
- *       exec are written there before it runs, as for jobs. The folder is
- *       &lt;jobs-dir&gt;/sessions/&lt;worker id&gt;/&lt;session id&gt;: each worker has a folder of its own, so a
- *       worker that starts again can remove everything it left behind, also the folders of
- *       sessions whose containers have already removed themselves.
- *   <li>The container's main process is {@code sleep}, run under a small init process that
- *       cleans up finished background processes. When the sleep ends, the container stops and
- *       Docker removes it by itself. So a session's container cannot outlive its lifetime, even
- *       when the worker that started it is gone.
- *   <li>Every exec runs under {@code timeout}, so it is stopped inside the container at its time
- *       limit, together with everything it started.
- * </ul>
- *
- * <p>The files in /workspace are listed, read and written with {@code docker exec} too, as the
- * container's user. {@code docker cp} cannot be used: /workspace is a tmpfs, and docker cp only
- * sees the container's own filesystem underneath it. Working inside the container also means a
- * path, or a link planted in /workspace, can only ever reach the container's own files.
+ * <p>Files are listed, read and written with {@code docker exec} too, as the container's user.
+ * {@code docker cp} cannot be used: it does not see a tmpfs. Working inside the container also
+ * means a path, or a link planted in /workspace, can only ever reach the container's own files.
  */
 public final class DockerSessionSandbox implements SessionSandbox {
 
-    /** Label on every session container, holding the session id. The container has {@link WorkerIds#LABEL} too. */
     public static final String SESSION_ID_LABEL = "gommage.session-id";
 
     private static final String WORKSPACE = WorkspacePaths.WORKSPACE;
     private static final String EXEC_DIR = "/exec";
 
-    /**
-     * Time limits for the commands that work on files. Generous: /workspace is in memory and at
-     * most a few dozen MB. They are there for a file that never ends, such as a named pipe.
-     */
+    /** Generous, since /workspace is in memory. For a file that never ends, such as a named pipe. */
     private static final int LIST_TIMEOUT_SEC = 30;
     private static final int INFO_TIMEOUT_SEC = 10;
     private static final int COPY_TIMEOUT_SEC = 120;
 
     /**
-     * Writes an uploaded file into /workspace: $1 is where it goes, $2 a name next to it to copy
-     * it to first, $3 the upload in /exec. Renaming the copy over $1 replaces it in one step, so
-     * $1 is always either the old file or the whole new one, never half of the new one. A copy
-     * that fails, such as when /workspace is full, is removed again.
+     * $1 is the target, $2 a name next to it, $3 the upload in /exec. Copying to $2 and renaming it
+     * over $1 means $1 is always the old file or the whole new one, never half of it.
      */
     private static final String WRITE_SCRIPT = """
             mkdir -p -- "$(dirname -- "$1")" || exit 1
@@ -95,16 +74,11 @@ public final class DockerSessionSandbox implements SessionSandbox {
     /** What a process killed by SIGKILL exits with: 128 plus the signal number, 9. */
     private static final int EXIT_CODE_SIGKILL = 137;
 
-    /** How often a running exec is checked on. */
     private static final long POLL_MILLIS = 50;
 
-    /**
-     * How long past its time limit an exec may still be running before it is given up on. The
-     * timeout inside the container normally stops it right at the limit.
-     */
+    /** The timeout inside the container normally stops an exec right at its limit. */
     private static final int STOP_GRACE_SECONDS = 5;
 
-    /** How long to wait, after an exec has ended, for the last of its output. */
     private static final long OUTPUT_DRAIN_MILLIS = 1000;
 
     private static final Logger log = LoggerFactory.getLogger(DockerSessionSandbox.class);
@@ -112,7 +86,6 @@ public final class DockerSessionSandbox implements SessionSandbox {
     private final DockerClient docker;
     private final SandboxProperties properties;
 
-    /** The sessions this sandbox started and has not destroyed. */
     private final Map<UUID, Running> sessions = new ConcurrentHashMap<>();
 
     private record Running(String containerId, String environmentName, Environment environment, Path dir) {
@@ -203,11 +176,8 @@ public final class DockerSessionSandbox implements SessionSandbox {
     }
 
     /**
-     * timeout -s KILL &lt;sec&gt; sh -c 'exec "$@" &lt; /exec/&lt;id&gt;.stdin' sh &lt;command...&gt; /exec/&lt;id&gt;.&lt;ext&gt;
-     *
-     * <p>The shell only sets up stdin and then replaces itself with the command, which gets the
-     * code file as its last argument. The file names are made from the exec id, a UUID, so they
-     * are safe to put in the shell text. timeout kills the command and everything it started.
+     * The shell only sets up stdin, then replaces itself with the command. The file names come from
+     * the exec id, a UUID, so they are safe to put in the shell text.
      */
     private static String[] command(ExecKind kind, String codeFile, String stdinFile, int timeoutSec) {
         List<String> command = new ArrayList<>(List.of(
@@ -218,11 +188,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return command.toArray(String[]::new);
     }
 
-    /**
-     * Runs the command in the container as the container's user, in /workspace, and waits for it
-     * to end. The command must stop itself at timeoutSec: if it is still running a little after,
-     * the whole session is ended.
-     */
+    /** The command must stop itself at timeoutSec. If it is still running a little after, the session is ended. */
     private SandboxResult runExec(
             UUID sessionId, String containerId, String[] command, int timeoutSec, OutputListener listener)
             throws InterruptedException, SandboxException {
@@ -421,7 +387,6 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return session;
     }
 
-    /** Runs a short command for the files of the session and returns how it ended. */
     private SandboxResult runCommand(UUID sessionId, int timeoutSec, String... command) throws SandboxException {
         Running session = running(sessionId);
         try {
@@ -436,14 +401,13 @@ public final class DockerSessionSandbox implements SessionSandbox {
         }
     }
 
-    /** timeout -s KILL &lt;sec&gt; &lt;command...&gt;, so the command stops itself in time. */
     private static String[] withTimeout(int timeoutSec, String... command) {
         List<String> all = new ArrayList<>(List.of("timeout", "-s", "KILL", Integer.toString(timeoutSec)));
         all.addAll(List.of(command));
         return all.toArray(String[]::new);
     }
 
-    /** The exit code of an exec whose output has ended. It can take Docker a moment to report it. */
+    /** After the output has ended, it can take Docker a moment to report the exit code. */
     private int exitCodeOf(String execId) throws InterruptedException, SandboxException {
         long giveUpAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(STOP_GRACE_SECONDS);
         while (true) {
@@ -468,17 +432,13 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return new WorkspaceFileNotFoundException(relative, relative + " cannot be read: " + reason(stderr));
     }
 
-    /**
-     * The first line of a command's error output without the command's name, such as "cannot
-     * create directory '/workspace/a': File exists". It names paths inside the container only.
-     */
+    /** Such as "cannot create directory '/workspace/a': File exists". Safe to show: only container paths. */
     private static String reason(String stderr) {
         String line = stderr.strip().lines().findFirst().orElse("unknown error");
         int colon = line.indexOf(": ");
         return colon >= 0 ? line.substring(colon + 2) : line;
     }
 
-    /** find's one-letter type: f is a file, d a folder, l a link. */
     private static WorkspaceFile.Type type(String letter) {
         return switch (letter) {
             case "f" -> WorkspaceFile.Type.FILE;
@@ -488,7 +448,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         };
     }
 
-    /** find's time, seconds since 1970 with a fraction, such as 1764500000.1234567890. */
+    /** Such as 1764500000.1234567890. */
     private static Instant instant(String secondsWithFraction) {
         int dot = secondsWithFraction.indexOf('.');
         if (dot < 0) {
@@ -498,7 +458,6 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return Instant.ofEpochSecond(Long.parseLong(secondsWithFraction.substring(0, dot)), Long.parseLong(fraction));
     }
 
-    /** stat's name for what is at a path, in the words of the error message. */
     private static String describe(String statType) {
         return switch (statType) {
             case "directory" -> "a folder";
@@ -579,15 +538,11 @@ public final class DockerSessionSandbox implements SessionSandbox {
         return docker.listContainersCmd().withShowAll(true).withLabelFilter(labels).exec();
     }
 
-    /** The folder that holds the session folders of one worker. */
     private Path workerDir(String workerId) {
         return properties.jobsDir().resolve("sessions").resolve(WorkerIds.checked(workerId));
     }
 
-    /**
-     * Deletes the session's folder, under whichever worker's folder it is. Session ids are unique,
-     * so there is at most one, and it can be found without knowing the worker.
-     */
+    /** Session ids are unique, so the folder can be found without knowing the worker. */
     private void deleteFolderOf(UUID sessionId) {
         Path sessionsDir = properties.jobsDir().resolve("sessions");
         if (!Files.isDirectory(sessionsDir)) {
@@ -600,7 +555,6 @@ public final class DockerSessionSandbox implements SessionSandbox {
         }
     }
 
-    /** Removes what a start that failed half way left behind. */
     private void discard(String containerId, Path dir) {
         if (containerId != null) {
             removeContainer(containerId);

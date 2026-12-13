@@ -2,8 +2,7 @@ plugins {
     id 'java-library'
 }
 
-// The jobs, workers and sessions tables: their Flyway migrations, the entities and the queries
-// that change a status. Both services use it, so there is one description of each table.
+// Both services use it, so there is one description of each table.
 dependencies {
     api project(':common')
     api libs.spring.boot.starter.data.jpa

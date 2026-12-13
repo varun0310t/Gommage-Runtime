@@ -33,12 +33,9 @@ import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The API's check for workers that fell silent, against a real PostgreSQL and a real Kafka. Its
- * schedule is set to an hour, so it never runs by itself here: each test sets up workers and jobs
- * the way they would be, runs the check once and looks at what changed.
- *
- * <p>The check sends an END only after the broker has stored it, so once it has returned, every
- * END it sent can be read from the topic.
+ * The check's schedule is set to an hour, so it never runs by itself here: each test runs it once.
+ * It sends an END only after the broker has stored it, so once it has returned, every END it sent
+ * can be read from the topic.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -175,14 +172,13 @@ class LostWorkerCheckTests {
         return new Job("python", "print('hello')", null, 500, 256, 10);
     }
 
-    /** A job in the state a worker leaves it in while it runs the job, claimed at the given moment. */
+    /** As a worker leaves it while it runs the job. */
     private UUID runningJob(String workerId, Instant claimedAt) {
         UUID id = jobs.save(python()).getId();
         assertThat(jobs.claim(id, workerId, claimedAt)).isEqualTo(1);
         return id;
     }
 
-    /** Reads the output topic from the start and counts the END messages for the job. */
     private long endsSentFor(UUID jobId) {
         Map<String, Object> settings = Map.of(
                 "bootstrap.servers", String.join(",", kafka.getBootstrapServers()),

@@ -25,13 +25,8 @@ import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Calls a worker's internal port, the /internal/sessions endpoints, with the request and answer
- * records from common. Every failure, an error answer or no answer, is a
- * {@link WorkerCallException}.
- *
- * <p>Connecting gives up after 2 s, so a worker that is down is noticed quickly. Start and delete
- * may take 30 s to answer, and a file 3 minutes. An exec may take much longer, because it first
- * waits for the execs ahead of it in the session: see {@link #execAnswerTimeout}.
+ * Every failure, an error answer or no answer, is a {@link WorkerCallException}. Connecting gives
+ * up after 2 s, so a worker that is down is noticed quickly.
  */
 @Component
 public class WorkerClient implements AutoCloseable {
@@ -56,8 +51,7 @@ public class WorkerClient implements AutoCloseable {
 
     public WorkerClient(SessionProperties properties, JsonMapper json) {
         this.json = json;
-        // HTTP/1.1: the internal port is plain HTTP, and asking to upgrade to HTTP/2 only adds a
-        // round of headers for nothing.
+        // HTTP/1.1: the internal port is plain HTTP, so asking to upgrade to HTTP/2 is wasted.
         this.http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(CONNECT_TIMEOUT)
@@ -68,16 +62,14 @@ public class WorkerClient implements AutoCloseable {
     }
 
     /**
-     * How long an exec may take to answer: long enough for a full line, the exec itself and every
-     * exec that may wait ahead of it, each running to its longest time limit. 335 s with 4 waiting
-     * execs and a 60 s limit.
+     * Long enough for a full line: the exec and every exec that may wait ahead of it, each running
+     * to its longest time limit. 335 s with 4 waiting execs and a 60 s limit.
      */
     static Duration execAnswerTimeout(SessionProperties properties) {
         long perExec = properties.execTimeout().maxSec() + EXEC_OVERHEAD_SEC;
         return Duration.ofSeconds((properties.maxWaitingExecs() + 1) * perExec).plus(CALL_MARGIN);
     }
 
-    /** Asks the worker to start the session's container. */
     StartSessionResponse start(String workerUrl, StartSessionRequest request) {
         return call(() -> shortCalls.post()
                 .uri(workerUrl + "/internal/sessions")
@@ -87,7 +79,6 @@ public class WorkerClient implements AutoCloseable {
                 .body(StartSessionResponse.class));
     }
 
-    /** Runs one exec in the session and returns its result once it has ended. */
     ExecResult exec(String workerUrl, UUID sessionId, ExecRequest request) {
         return call(() -> execCalls.post()
                 .uri(workerUrl + "/internal/sessions/{id}/exec", sessionId)
@@ -97,7 +88,7 @@ public class WorkerClient implements AutoCloseable {
                 .body(ExecResult.class));
     }
 
-    /** Asks the worker to remove the session's container. The worker answers 204 even if it has none. */
+    /** The worker answers 204 even if it has no such container. */
     void delete(String workerUrl, UUID sessionId) {
         call(() -> shortCalls.delete()
                 .uri(workerUrl + "/internal/sessions/{id}", sessionId)
@@ -112,10 +103,7 @@ public class WorkerClient implements AutoCloseable {
                 .body(WorkspaceListing.class));
     }
 
-    /**
-     * Downloads one file and hands it to the receiver while the answer is still open. A receiver
-     * that stops reading early ends the connection, and the rest of the file is not sent.
-     */
+    /** A receiver that stops reading early ends the connection, and the rest of the file is not sent. */
     <T> T download(String workerUrl, UUID sessionId, String path, FileReceiver<T> receiver) {
         return call(() -> fileCalls.get()
                 .uri(fileUri(workerUrl, sessionId, path))
@@ -128,11 +116,7 @@ public class WorkerClient implements AutoCloseable {
                 }));
     }
 
-    /**
-     * Uploads one file, passing the content on as it is read.
-     *
-     * @param size the content's length, or -1 if it is not known
-     */
+    /** @param size -1 if not known */
     WorkspaceFile upload(String workerUrl, UUID sessionId, String path, long size, InputStream content) {
         return call(() -> {
             RestClient.RequestBodySpec request = fileCalls.put()
@@ -169,7 +153,7 @@ public class WorkerClient implements AutoCloseable {
         return new WorkerCallException(status, problem.detail(), problem.endReason(), problem.path(), cause);
     }
 
-    /** The parts of the worker's problem answer that matter here. Empty if it was not one. */
+    /** Empty if the body was not a problem answer. */
     private Problem problemIn(String body) {
         try {
             Problem problem = json.readValue(body, Problem.class);

@@ -22,11 +22,10 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
 /**
- * The queries behind sessions, against a real PostgreSQL with the Flyway migrations applied. They
- * live in job-store, which has no test setup of its own, so the API's tests cover them.
+ * The queries live in job-store, which has no test setup of its own, so the API's tests cover them.
  *
- * <p>The API's lost-worker check is set to run only after an hour. Otherwise it could end the
- * sessions these tests set up on workers that have no row, or an old one, while a test runs.
+ * <p>The lost-worker check runs only after an hour, or it could end the sessions these tests set up
+ * on workers that have no row, or an old one.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)

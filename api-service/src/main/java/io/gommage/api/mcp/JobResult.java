@@ -6,12 +6,9 @@ import io.gommage.jobstore.Job;
 import java.util.UUID;
 
 /**
- * What run_code and get_job answer with: a job's status and, once it has ended, its result.
+ * Null fields are left out of the answer. A job that has not ended has only jobId, status and note.
  *
- * <p>Fields that do not apply are null, and are left out of the answer. A job that has not ended
- * has only jobId, status and note. failureReason is there only for a FAILED job.
- *
- * @param note only for a job that has not ended: how to get its result
+ * @param note how to get the result of a job that has not ended
  */
 public record JobResult(
         UUID jobId,

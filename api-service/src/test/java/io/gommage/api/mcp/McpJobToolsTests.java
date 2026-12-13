@@ -42,12 +42,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
 /**
- * The job tools, called the way an agent calls them: with the MCP Java SDK's client, over HTTP,
- * against the API on a random port.
- *
- * <p>There is no worker here, so no job ever runs. Where a test needs a job to end, it plays the
- * worker as JobApiTests does: it takes the job and writes its result to the database. run_code then
- * reads that result as it would read a real worker's.
+ * With the MCP Java SDK's client, over HTTP, as an agent would. No worker here: where a test needs a
+ * job to end, it plays the worker, as JobApiTests does.
  */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
@@ -172,12 +168,9 @@ class McpJobToolsTests {
     }
 
     /**
-     * The arguments, and what the error says.
-     *
-     * <p>A missing argument, or one of the wrong type, never reaches the tool: the MCP library checks
-     * the arguments against the tool's input schema first. The schema cannot say that code must not
-     * be blank, so the tool checks that with the validator. For those, only the field's name is
-     * checked here: the rest of the message is the validator's, in the JVM's language.
+     * The arguments, and what the error says. Where the validator checks the rule, as for blank code,
+     * only the field's name is checked: the rest of the message is the validator's, in the JVM's
+     * language.
      */
     static Stream<Arguments> runsThatBreakARule() {
         return Stream.of(
@@ -248,17 +241,11 @@ class McpJobToolsTests {
         return ((TextContent) result.content().get(0)).text();
     }
 
-    /** The answer's JSON, as a map. */
     private static Map<String, Object> answer(CallToolResult result) {
         return JsonPath.read(text(result), "$");
     }
 
-    /**
-     * Plays the worker for the next job that run_code submits: waits for the job to be stored,
-     * takes it, and writes the result a worker would write once the code had run.
-     *
-     * @return the job's id, once the result is written
-     */
+    /** Waits for the job to be stored, takes it, and writes the result a worker would. */
     private CompletableFuture<UUID> workerRunsTheNextJob(
             JobStatus status, FailureReason failureReason, Integer exitCode, String stdout, String stderr) {
         return CompletableFuture.supplyAsync(() -> {
@@ -272,12 +259,12 @@ class McpJobToolsTests {
         });
     }
 
-    /** Does what a worker does when it takes a job. */
+    /** As a worker does. */
     private void claim(UUID id) {
         assertThat(jobs.claim(id, WORKER, Instant.now())).isEqualTo(1);
     }
 
-    /** Does what a worker does once the code has run. */
+    /** As a worker does once the code has run. */
     private void finish(
             UUID id, JobStatus status, FailureReason failureReason, Integer exitCode, String stdout, String stderr) {
         assertThat(jobs.finish(id, WORKER, status, failureReason, exitCode, stdout, stderr, false, 180L, Instant.now()))

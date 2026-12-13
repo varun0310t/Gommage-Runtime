@@ -1,5 +1,2 @@
-/**
- * Types shared by the API service and the worker service: job and session enums, DTOs and queue
- * message records. This module has no Spring dependency.
- */
+/** Shared by the API and the workers. Kept free of Spring. */
 package io.gommage.common;

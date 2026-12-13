@@ -1,9 +1,6 @@
 package io.gommage.common.session;
 
-/**
- * A path to a file in a session's /workspace breaks a rule of {@link WorkspacePaths}, or names
- * something that cannot be written there, such as a folder. The message says which, for the client.
- */
+/** Its message is written for the client, who can fix the path. */
 public class InvalidWorkspacePathException extends IllegalArgumentException {
 
     public InvalidWorkspacePathException(String message) {

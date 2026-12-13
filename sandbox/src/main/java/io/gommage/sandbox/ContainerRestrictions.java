@@ -7,10 +7,7 @@ import com.github.dockerjava.api.model.Ulimit;
 import java.util.List;
 import java.util.Map;
 
-/**
- * The restrictions every sandbox container gets, whether it runs one job or holds a session. Kept
- * in one place so the two kinds of container can never drift apart.
- */
+/** One place for job and session containers alike, so the two can never drift apart. */
 final class ContainerRestrictions {
 
     /** "nobody". Also the image's default; set again so the image cannot weaken it. */
@@ -19,16 +16,12 @@ final class ContainerRestrictions {
     private ContainerRestrictions() {
     }
 
-    /**
-     * No network, a read-only filesystem, no Linux capabilities, no way to gain privileges, and
-     * limits on memory, CPU, processes, open files and Docker's copy of the output. The caller
-     * adds the mounts.
-     */
+    /** The caller adds the mounts. */
     static HostConfig hostConfig(SandboxProperties properties, int cpuMillicores, int memoryMb) {
         long memoryBytes = memoryMb * 1024L * 1024L;
         return HostConfig.newHostConfig()
                 .withMemory(memoryBytes)
-                // Memory plus swap. Equal to the memory limit, so the container gets no swap at all.
+                // Memory plus swap: equal to the memory limit, so no swap at all.
                 .withMemorySwap(memoryBytes)
                 // Docker counts CPU in billionths of a core.
                 .withNanoCPUs(cpuMillicores * 1_000_000L)

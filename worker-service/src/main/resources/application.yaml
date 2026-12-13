@@ -3,11 +3,10 @@ spring:
     name: worker-service
   threads:
     virtual:
-      # Requests to the internal port mostly wait: for Docker, or for their turn in a session.
-      # Virtual threads make that waiting cheap. Kafka listeners and scheduled tasks use them too.
+      # Requests to the internal port mostly wait, for Docker or for their turn in a session.
       enabled: true
   datasource:
-    # Defaults match docker-compose.yml. Override with environment variables elsewhere.
+    # Defaults match docker-compose.yml.
     url: ${GOMMAGE_DB_URL:jdbc:postgresql://localhost:5432/gommage}
     username: ${GOMMAGE_DB_USER:gommage}
     password: ${GOMMAGE_DB_PASSWORD:gommage}
@@ -20,65 +19,49 @@ spring:
     bootstrap-servers: ${GOMMAGE_KAFKA_SERVERS:localhost:9092}
     producer:
       properties:
-        # The worker only sends live output, which is an extra. When Kafka cannot be reached,
-        # give up on a message after 2 seconds instead of the default 60.
+        # The worker only sends live output, an extra: give up after 2 s instead of 60.
         max.block.ms: 2000
     listener:
-      # A message is marked as done only after its listener method has returned. For a job that
-      # is after the job reached a final status, so a worker that dies mid-job gets the message
-      # again when it is back.
+      # A job's message is marked done only once the job has a final status, so a worker that
+      # dies mid-job gets it again.
       ack-mode: record
 
-# The internal HTTP port. Only the API calls it, to reach the sessions this worker holds. It has
-# no authentication, so it listens on this machine only by default; in a real deployment it must
-# only be reachable on a private network. A second worker on the same machine needs another port.
+# Only the API calls this port, and it has no authentication: this machine only by default, and
+# never more than a private network. A second worker on the same machine needs another port.
 server:
   port: ${GOMMAGE_WORKER_PORT:8081}
   address: ${GOMMAGE_WORKER_ADDRESS:127.0.0.1}
 
 gommage:
   worker:
-    # Names this worker in the jobs it claims. Must be different for every worker and stay the
-    # same when a worker restarts. Empty means the host name. The worker's containers and folders
-    # carry it too, and a worker that starts removes everything of its id, so two workers with the
-    # same id would remove each other's jobs and sessions.
+    # Empty means the host name. Must stay the same across restarts and differ between workers:
+    # a worker that starts removes everything of its id, so two with one id remove each other's work.
     id: ${GOMMAGE_WORKER_ID:}
-    # How many jobs this worker runs at the same time.
+    # Jobs at once.
     concurrency: 4
-    # How the API reaches this worker's internal port. Empty means http://localhost:<the port>,
-    # which is right when the API runs on the same machine.
+    # How the API reaches this worker. Empty means http://localhost:<the port>.
     url: ${GOMMAGE_WORKER_URL:}
-    # How many sessions this worker may hold at the same time. Each one keeps its memory limit
-    # for as long as it lives. 0 means this worker takes no sessions.
+    # Each session keeps its memory limit for as long as it lives. 0 means none.
     max-sessions: 8
-    # How often this worker tells the database it is still alive. The API counts a worker as gone
-    # after about three missed heartbeats (gommage.workers.gone-after on the API), and then fails
-    # the jobs it was running and ends its sessions.
+    # The API counts a worker as gone after about three missed heartbeats (its
+    # gommage.workers.gone-after).
     heartbeat-every: 5s
-    # How often this worker ends the sessions that are due: idle for their idle timeout, past their
-    # maximum lifetime, or with a dead container. It also drops sessions the API has ended.
+    # Ends idle, expired and crashed sessions, and drops the ones the API has ended.
     session-check-every: 30s
-    # How many execs may wait in line in one session while another runs. One more gets 429.
+    # Per session, while one runs. One more gets 429.
     max-waiting-execs: 4
   sandbox:
-    # Each job's code is written to <jobs-dir>/jobs/<worker id>/<job id>/, and each session's to
-    # <jobs-dir>/sessions/<worker id>/<session id>/. That folder is mounted into the job's or the
-    # session's container. Docker Desktop can only mount folders it shares with its virtual machine,
-    # which by default means the home directory, so the default is there. On a server running
-    # plain Docker, set GOMMAGE_JOBS_DIR to a dedicated path such as /var/sandbox/jobs.
+    # Mounted into the containers. Docker Desktop only mounts folders under the home directory, so
+    # the default is there. With plain Docker, use a path such as /var/sandbox/jobs.
     jobs-dir: ${GOMMAGE_JOBS_DIR:${user.home}/.gommage/jobs}
-    # The languages a job can be written in. For each: the image to run, the file name the code is
-    # saved under, and the command. The job folder is mounted at /job; it holds the code file and
-    # a file named stdin, which is empty when the job sent no stdin.
+    # The job folder is mounted at /job, with the code file and a file named stdin.
     languages:
       python:
         image: sandbox-python
         file: main.py
         command: [sh, -c, "exec python /job/main.py < /job/stdin"]
-    # What a session can be started as. Each environment is an image that stays running between
-    # execs, and the exec languages it runs: the extension the code is saved with and the command,
-    # which gets the code file's path as its last argument. Files in /workspace carry over from
-    # one exec to the next; /workspace is held in memory and capped at workspace-mb.
+    # An exec's command gets the code file's path as its last argument. /workspace is held in
+    # memory, so workspace-mb counts against a session's memory.
     sessions:
       workspace-mb: 64
       environments:

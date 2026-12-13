@@ -14,8 +14,7 @@ dependencies {
     testImplementation libs.spring.boot.starter.test
 }
 
-// Builds the runtime images that jobs run in. Docker caches the layers, so this takes well under
-// a second when nothing changed.
+// Docker caches the layers, so this takes under a second when nothing changed.
 tasks.register('sandboxImages', Exec) {
     group = 'build'
     description = 'Builds the sandbox runtime images with Docker.'

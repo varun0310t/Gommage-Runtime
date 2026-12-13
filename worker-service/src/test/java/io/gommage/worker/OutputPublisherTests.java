@@ -19,9 +19,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * How output is batched into messages. No Kafka here: the messages go into a list. The timer is
- * set to an hour, so a message is only sent when a test flushes or closes, or when enough text
- * is waiting.
+ * The messages go into a list, not Kafka. The timer is set to an hour, so a message is only sent
+ * when a test flushes or closes, or when enough text is waiting.
  */
 class OutputPublisherTests {
 

@@ -8,17 +8,10 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * What start_session and end_session answer with.
+ * An ended session has only its id, status and endReason. Null fields are left out of the answer.
  *
- * <p>A session that has not ended comes with what the agent needs to use it: the languages
- * run_in_session takes in it, its limits, when it ends at the latest, and where its files are. An
- * ended session comes with only its id, its status and why it ended. Fields that do not apply are
- * null, and are left out of the answer.
- *
- * @param languages the languages run_in_session takes in this session, such as python and shell
- * @param expiresAt when the session ends at the latest, after maxLifetimeSec
- * @param filesUrl the REST address of the session's files: GET it for the listing, GET or PUT
- *     filesUrl/path to download or upload one file
+ * @param expiresAt when the session ends at the latest
+ * @param filesUrl GET it for the listing, and GET or PUT filesUrl/path for one file
  */
 public record SessionResult(
         UUID sessionId,

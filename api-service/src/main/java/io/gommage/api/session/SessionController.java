@@ -31,10 +31,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.DisconnectedClientHelper;
 
-/**
- * Sessions: sandboxes that stay alive between execs, so the files one exec writes in /workspace
- * are there for the next. Errors are problem responses, see the API's exception handler.
- */
 @RestController
 @RequestMapping("/api/v1/sessions")
 public class SessionController {
@@ -47,7 +43,7 @@ public class SessionController {
         this.sessionService = sessionService;
     }
 
-    /** Starts a session and answers 201 once its container runs. */
+    /** 201 once its container runs. */
     @PostMapping
     public ResponseEntity<SessionResponse> create(@Valid @RequestBody CreateSessionRequest request) {
         Session session = sessionService.create(request);
@@ -60,29 +56,26 @@ public class SessionController {
         return SessionResponse.from(sessionService.get(id));
     }
 
-    /**
-     * Runs one exec and answers once it has ended, with its exit code and output. An exec sent
-     * while another runs in the session waits for its turn first.
-     */
+    /** Answers once the exec has ended. An exec sent while another runs waits for its turn first. */
     @PostMapping("/{id}/exec")
     public ExecResult exec(@PathVariable UUID id, @Valid @RequestBody SessionExecRequest request) {
         return sessionService.exec(id, request);
     }
 
-    /** Ends the session and removes its container. 204, also for a session that has already ended. */
+    /** 204, also for a session that has already ended. */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable UUID id) {
         sessionService.delete(id);
         return ResponseEntity.noContent().build();
     }
 
-    /** The files and folders in the session's /workspace, at most 1,000. */
+    /** At most 1,000 entries. */
     @GetMapping("/{id}/files")
     public WorkspaceListing listFiles(@PathVariable UUID id) {
         return sessionService.listFiles(id);
     }
 
-    /** Downloads one file from /workspace, as an attachment with a content type from its name. */
+    /** As an attachment, with a content type from its name. */
     @GetMapping("/{id}/files/{*path}")
     public void download(@PathVariable UUID id, @PathVariable String path, HttpServletResponse response) {
         String file = WorkspacePaths.normalize(relative(path));
@@ -92,7 +85,7 @@ public class SessionController {
         });
     }
 
-    /** Uploads the request body as one file in /workspace, creating its folders. 201. */
+    /** 201. Creates the file's folders, and replaces a file already there. */
     @PutMapping("/{id}/files/{*path}")
     public ResponseEntity<WorkspaceFile> upload(
             @PathVariable UUID id, @PathVariable String path, HttpServletRequest request) throws IOException {

@@ -21,22 +21,16 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter.SseEventBuilder;
 
 /**
- * The live output of jobs, for clients that watch a job while it runs.
- *
- * <p>For every job that is producing output, this keeps the pieces received so far and the
- * clients connected to it. A new piece is stored and sent to those clients. A client that
- * connects later first gets the stored pieces and then the new ones as they come.
- *
- * <p>All of it lives in memory and only for a while: once a job has ended, its complete output is
- * in the database and the copy here is dropped. The database stays the source of truth. This
- * class only makes the output visible sooner.
+ * Keeps each job's pieces so far, so a client that connects late gets those first, then the new
+ * ones as they come. In memory and only for a while: once a job has ended, its complete output is
+ * in the database and the copy here is dropped.
  */
 @Component
 public class JobStreams {
 
     private static final Logger log = LoggerFactory.getLogger(JobStreams.class);
 
-    /** A connection is closed after this long. A client that still wants the job connects again. */
+    /** A client that still wants the job connects again. */
     private static final long CONNECTION_LIMIT_MILLIS = 30 * 60 * 1000L;
 
     private final JobRepository jobs;
@@ -49,11 +43,8 @@ public class JobStreams {
     }
 
     /**
-     * Connects a client to a job.
-     *
-     * @param job the job as it is in the database right now
-     * @param lastEventId the number of the last piece the client already has, when it is
-     *     connecting again after a dropped connection. 0 for a client that has nothing yet.
+     * @param job as it is in the database right now
+     * @param lastEventId the last piece the client already has. 0 for a client that has nothing yet.
      */
     public SseEmitter open(Job job, long lastEventId) {
         SseEmitter client = new SseEmitter(CONNECTION_LIMIT_MILLIS);
@@ -81,15 +72,13 @@ public class JobStreams {
         }
     }
 
-    /** Stores a piece of output and sends it to the clients watching the job. */
     void add(JobOutputMessage piece) {
         streams.computeIfAbsent(piece.jobId(), id -> new JobStream()).add(piece);
     }
 
     /**
-     * Ends the streams of a job: sends the done event and closes the connections. Does nothing if
-     * the job is not in a final status in the database, because then there is no outcome to send
-     * yet; the check comes back to it.
+     * Does nothing while the job is not final in the database: there is no outcome to send yet, and
+     * the check comes back to it.
      */
     void end(UUID jobId) {
         Job job = jobs.findById(jobId).orElse(null);
@@ -103,14 +92,12 @@ public class JobStreams {
     }
 
     /**
-     * Looks after the open streams, every few seconds:
-     *
      * <ul>
-     *   <li>sends a keep-alive, so that connections with nothing to report are not cut by a proxy,
-     *       and clients that have gone away are noticed;
-     *   <li>ends the streams of jobs that are final in the database but whose END message never
-     *       came, for example because Kafka lost it or the worker died;
-     *   <li>drops output that is not needed any more.
+     *   <li>A keep-alive, so idle connections are not cut by a proxy, and clients that have gone are
+     *       noticed.
+     *   <li>Ends the streams of jobs that are final in the database but whose END never came, for
+     *       example because Kafka lost it or the worker died.
+     *   <li>Drops output that is not needed any more.
      * </ul>
      */
     @Scheduled(fixedDelayString = "${gommage.stream.check-every}")
@@ -138,9 +125,8 @@ public class JobStreams {
     }
 
     /**
-     * On shutdown, closes every connection. The web server waits for requests in progress before
-     * it stops, and a stream is a request that would otherwise stay in progress for a long time.
-     * This runs on the "context closed" event, which comes before the web server begins to stop.
+     * The web server waits for requests in progress before it stops, and a stream would keep one in
+     * progress for a long time. The context-closed event comes before the web server begins to stop.
      */
     @EventListener(ContextClosedEvent.class)
     void closeAll() {
@@ -148,12 +134,11 @@ public class JobStreams {
         streams.clear();
     }
 
-    /** Whether anything is held in memory for the job. */
     boolean knows(UUID jobId) {
         return streams.containsKey(jobId);
     }
 
-    /** For a job that had already ended when the client connected: its stored output, then done. */
+    /** For a job that had already ended when the client connected. */
     private static void sendStoredResult(SseEmitter client, Job job) {
         if (job.getStdout() != null && !job.getStdout().isEmpty()) {
             send(client, SseEmitter.event().name("stdout").data(new OutputEvent(job.getStdout()), MediaType.APPLICATION_JSON));
@@ -208,7 +193,7 @@ public class JobStreams {
         DROPPED
     }
 
-    /** One job's pieces and clients. Every method takes the lock, so they run one at a time. */
+    /** One job's pieces and clients. */
     private final class JobStream {
 
         private final List<JobOutputMessage> pieces = new ArrayList<>();
@@ -220,8 +205,8 @@ public class JobStreams {
         private DoneEvent done;
 
         /**
-         * Sends the client the pieces it does not have yet and adds it to the clients. Both under
-         * one lock, so no piece can slip in between and be missed or sent twice.
+         * Sends the pieces the client does not have yet and adds it, under one lock, so no piece can
+         * slip in between and be missed or sent twice.
          *
          * @return false if this stream has been dropped and the caller has to look again
          */

@@ -7,16 +7,9 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * The workers table. Each worker writes its own row when it starts and keeps it fresh with a
- * heartbeat; the API reads the rows to find a live worker for a new session.
- */
+/** Each worker writes its own row and keeps it fresh. The API reads them to place sessions. */
 public interface WorkerRepository extends JpaRepository<Worker, String> {
 
-    /**
-     * Writes this worker's row, or replaces it when the worker has run before. Called once when
-     * the worker starts.
-     */
     @Modifying
     @Transactional
     @Query(nativeQuery = true, value = """
@@ -28,22 +21,13 @@ public interface WorkerRepository extends JpaRepository<Worker, String> {
             """)
     void register(String id, String baseUrl, int maxSessions, Instant now);
 
-    /**
-     * Records that the worker is still alive.
-     *
-     * @return 1 if the row was updated, 0 if the worker has no row (it was deleted) and must
-     *     register again
-     */
+    /** @return 0 if the row was deleted, and the worker must register again */
     @Modifying
     @Transactional
     @Query("update Worker w set w.lastSeenAt = :now where w.id = :id")
     int heartbeat(String id, Instant now);
 
-    /**
-     * The workers that sent a heartbeat after the given moment and hold fewer sessions than they
-     * may, least busy first. A session counts from the moment its row is inserted as STARTING, so
-     * the room it takes is reserved before its container exists.
-     */
+    /** Least busy first. A STARTING session counts, so its room is taken before its container exists. */
     @Query("""
             select w.id as id, w.baseUrl as baseUrl, count(s.id) as liveSessions
             from Worker w
