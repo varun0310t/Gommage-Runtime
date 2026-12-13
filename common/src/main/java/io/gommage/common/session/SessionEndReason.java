@@ -1,17 +1,14 @@
 package io.gommage.common.session;
 
-/** Why a session ended. Every ended session has exactly one. */
 public enum SessionEndReason {
-    /** The client deleted the session. */
+    /** The client deleted it. */
     CLOSED,
-    /** No exec came for longer than the session's idle timeout. */
     IDLE_TIMEOUT,
-    /** The session reached its maximum lifetime. */
     MAX_LIFETIME,
-    /** The worker holding the session stopped, or stopped sending heartbeats. */
+    /** Its worker stopped, or stopped sending heartbeats. */
     WORKER_LOST,
-    /** The worker could not start the session's container, or could not be reached to do so. */
+    /** Its container could not be started, or its worker could not be reached to start it. */
     START_FAILED,
-    /** The container stopped although the session was still active. */
+    /** Its container stopped by itself. */
     CRASHED
 }
