@@ -9,11 +9,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/**
- * Sets up the sandbox for a Spring application. A service that runs jobs imports this class with
- * {@code @Import(SandboxConfiguration.class)} and gets a {@link SandboxRunner} and a
- * {@link SessionSandbox} bean.
- */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SandboxProperties.class)
 public class SandboxConfiguration {

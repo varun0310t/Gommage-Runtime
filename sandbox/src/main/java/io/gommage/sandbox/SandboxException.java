@@ -1,6 +1,6 @@
 package io.gommage.sandbox;
 
-/** The sandbox could not run a job. This is a fault in the sandbox, not in the job's code. */
+/** A fault in the sandbox, not in the code it runs. */
 public class SandboxException extends Exception {
 
     public SandboxException(String message) {

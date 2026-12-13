@@ -27,23 +27,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Runs each job in its own Docker container, which is created for the job and removed afterwards.
+ * The job's command also runs under timeout, so its container stops by itself a little after the
+ * worker would have stopped it, even when that worker is gone.
  *
- * <p>The container gets no network, a read-only filesystem with a small writable /tmp, no Linux
- * capabilities, an unprivileged user, and limits on memory, CPU, processes and open files. The
- * job's code reaches it through a read-only mount of the job's folder at /job.
- *
- * <p>The worker stops a job at its time limit. The job's command also runs under timeout, so its
- * container stops by itself a little later, even when the worker that started it is gone.
- *
- * <p>The folder is &lt;jobs-dir&gt;/jobs/&lt;worker id&gt;/&lt;job id&gt;, and the container carries the
- * worker's id as a label. So a worker that starts again after a crash finds everything it left
- * behind by its own id, even for a job whose row says it has ended, such as one cancelled just as
- * the worker died.
+ * <p>A worker that starts again after a crash finds what it left behind by its own id, through the
+ * container label and the folder name, even for a job whose row says it has ended, such as one
+ * cancelled just as the worker died.
  */
 public final class DockerSandboxRunner implements SandboxRunner {
 
-    /** Label on every job container, holding the job id. */
     public static final String JOB_ID_LABEL = "gommage.job-id";
 
     private static final Logger log = LoggerFactory.getLogger(DockerSandboxRunner.class);
@@ -53,11 +45,9 @@ public final class DockerSandboxRunner implements SandboxRunner {
     /** What a process killed by SIGKILL exits with: 128 plus the signal number, 9. */
     private static final int EXIT_CODE_SIGKILL = 137;
 
-    /** How long to wait, after the container has stopped, for the last of its output. */
     private static final int OUTPUT_DRAIN_SECONDS = 5;
 
     /**
-     * How long after its time limit a job's container stops by itself, for when its worker is gone.
      * Well after the worker's own stop: a job stopped this way exits with 137 too, so if it came
      * first, a job that ran too long would be reported as out of memory.
      */
@@ -66,7 +56,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
     private final DockerClient docker;
     private final SandboxProperties properties;
 
-    /** The jobs inside {@link #run} right now. A job's flag turns true when it is cancelled. */
+    /** A job's flag turns true when it is cancelled. */
     private final Map<UUID, AtomicBoolean> running = new ConcurrentHashMap<>();
 
     public DockerSandboxRunner(DockerClient docker, SandboxProperties properties) {
@@ -156,14 +146,10 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     /**
-     * Whether the kernel killed the job for going over its memory limit.
-     *
-     * <p>Docker's own OOMKilled flag is not enough: Docker learns of the kill through a separate
-     * event, and on some hosts the container is reported as stopped before that event arrives,
-     * so the flag is still false. The exit code fills the gap. A job that was not stopped by the
-     * timeout or a cancel and still died of SIGKILL was killed by the kernel, because the job runs in its own
-     * process namespace and nothing else can signal it. The one exception is code that sends
-     * SIGKILL to itself, which is then reported as out of memory too.
+     * Docker's OOMKilled flag is not enough: on some hosts the container is reported as stopped
+     * before Docker learns of the kill. So a SIGKILL that was not the timeout or a cancel counts
+     * too: in its own process namespace, only the kernel can send it one. Code that kills itself
+     * with SIGKILL is reported as out of memory as well.
      */
     private static boolean killedForMemory(InspectContainerResponse.ContainerState state, int exitCode) {
         return Boolean.TRUE.equals(state.getOOMKilled()) || exitCode == EXIT_CODE_SIGKILL;
@@ -221,12 +207,10 @@ public final class DockerSandboxRunner implements SandboxRunner {
                 .exec();
     }
 
-    /** The folder that holds the job folders of one worker. */
     private Path workerDir(String workerId) {
         return properties.jobsDir().resolve("jobs").resolve(WorkerIds.checked(workerId));
     }
 
-    /** Writes the code and the stdin text into the job's folder. */
     private static void writeJobFiles(Path jobDir, Language language, JobSpec spec) throws IOException {
         HostFiles.createReadableDir(jobDir);
         HostFiles.writeReadableFile(jobDir.resolve(language.file()), spec.code());
@@ -250,10 +234,7 @@ public final class DockerSandboxRunner implements SandboxRunner {
                 .getId();
     }
 
-    /**
-     * timeout -s KILL &lt;time limit + {@value #SELF_STOP_AFTER_LIMIT_SECONDS}&gt; &lt;the language's
-     * command&gt;. timeout kills the command and everything it started.
-     */
+    /** timeout kills the command and everything it started. */
     private static List<String> command(Language language, int timeoutSec) {
         List<String> command = new ArrayList<>(List.of(
                 "timeout", "-s", "KILL", Integer.toString(timeoutSec + SELF_STOP_AFTER_LIMIT_SECONDS)));

@@ -11,14 +11,7 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Receives a container's output as Docker sends it and keeps stdout and stderr apart. Each stream
- * is kept up to the limit; anything after that is dropped, so a job that prints without end
- * cannot use up the memory of the process running it.
- *
- * <p>Whatever is kept is also passed to the listener at once, so the output can be shown while
- * the job is still running.
- */
+/** Keeps each stream up to the limit, so code that prints without end cannot use up this process's memory. */
 final class OutputCollector extends ResultCallback.Adapter<Frame> {
 
     private static final Logger log = LoggerFactory.getLogger(OutputCollector.class);
@@ -29,7 +22,6 @@ final class OutputCollector extends ResultCallback.Adapter<Frame> {
     private final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
     private boolean truncated;
 
-    /** Counted down when Docker has closed the stream, normally or with an error. */
     private final CountDownLatch ended = new CountDownLatch(1);
 
     OutputCollector(int limitBytes, OutputListener listener) {
@@ -69,13 +61,9 @@ final class OutputCollector extends ResultCallback.Adapter<Frame> {
     }
 
     /**
-     * Waits until Docker has sent everything and closed the stream.
-     *
-     * <p>Unlike {@link #awaitCompletion(long, TimeUnit)}, this leaves the stream open when the time
-     * runs out. docker-java's own method always closes it on the way out, so calling that one with
-     * a short timeout, again and again, cuts the output off.
-     *
-     * @return true if the stream has ended, false if the time ran out first
+     * Unlike {@link #awaitCompletion(long, TimeUnit)}, leaves the stream open when the time runs
+     * out. docker-java's own method always closes it, so calling it with a short timeout again and
+     * again cuts the output off.
      */
     boolean awaitEnd(long timeout, TimeUnit unit) throws InterruptedException {
         return ended.await(timeout, unit);

@@ -25,16 +25,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/**
- * Runs real jobs in real containers. Needs a running Docker daemon and the sandbox-python image,
- * which the Gradle test task builds first.
- */
+/** Needs Docker and the sandbox-python image, which the Gradle test task builds first. */
 class DockerSandboxRunnerTests {
 
-    /**
-     * Inside the project folder, not the system temp folder: Docker Desktop only mounts folders
-     * under the home directory.
-     */
+    /** Inside the project folder: Docker Desktop only mounts folders under the home directory. */
     private static final Path JOBS_DIR = Path.of("build", "test-jobs").toAbsolutePath();
 
     private static final String WORKER = "job-test-worker";
@@ -403,7 +397,6 @@ class DockerSandboxRunnerTests {
         assertThat(result.stdout()).isEqualTo("hello\n");
     }
 
-    /** Keeps what it is given, per stream, and reports when the first piece has arrived. */
     private static final class RecordingListener implements OutputListener {
 
         final CompletableFuture<Void> firstPiece = new CompletableFuture<>();
@@ -429,7 +422,7 @@ class DockerSandboxRunnerTests {
                 .size();
     }
 
-    /** The id of the job's container, or null while it has none. */
+    /** Null while it has none. */
     private static String containerIdOf(UUID jobId) {
         return docker.listContainersCmd()
                 .withShowAll(true)
@@ -445,12 +438,10 @@ class DockerSandboxRunnerTests {
         return Boolean.TRUE.equals(docker.inspectContainerCmd(containerId).exec().getState().getRunning());
     }
 
-    /** Where the runner puts a job's folder. */
     private static Path jobFolder(String workerId, UUID jobId) {
         return JOBS_DIR.resolve("jobs").resolve(workerId).resolve(jobId.toString());
     }
 
-    /** Every job folder there is, of any worker. */
     private static List<Path> jobFolders() throws IOException {
         Path jobsDir = JOBS_DIR.resolve("jobs");
         if (!Files.exists(jobsDir)) {
@@ -472,7 +463,6 @@ class DockerSandboxRunnerTests {
         }
     }
 
-    /** A running container with the given labels, as a worker that died leaves it. */
     private static String leftoverContainer(Map<String, String> labels) {
         String containerId = docker.createContainerCmd("sandbox-python")
                 .withCmd("sleep", "60")
@@ -483,7 +473,6 @@ class DockerSandboxRunnerTests {
         return containerId;
     }
 
-    /** A job folder with code in it, as a worker that died leaves it. */
     private static void leftoverFolder(String workerId, UUID jobId) throws IOException {
         Path dir = Files.createDirectories(jobFolder(workerId, jobId));
         Files.writeString(dir.resolve("main.py"), "print('never finished')");

@@ -34,15 +34,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/**
- * Runs real sessions in real containers. Needs a running Docker daemon and the sandbox-python
- * image, which the Gradle test task builds first.
- */
+/** Needs Docker and the sandbox-python image, which the Gradle test task builds first. */
 class DockerSessionSandboxTests {
 
     private static final String WORKER = "session-test-worker";
 
-    /** The most an upload may hold in these tests, more than the workspace has room for. */
+    /** More than the workspace has room for. */
     private static final long MAX_UPLOAD = 64L * 1024 * 1024;
 
     /** Inside the project folder: Docker Desktop only mounts folders under the home directory. */
@@ -65,7 +62,6 @@ class DockerSessionSandboxTests {
     private static DockerClient docker;
     private static DockerSessionSandbox sandbox;
 
-    /** The sessions a test started, destroyed after it whatever happened. */
     private final List<UUID> started = new ArrayList<>();
 
     @BeforeAll
@@ -561,12 +557,10 @@ class DockerSessionSandboxTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** Writes text to a file in the session's /workspace, as an upload would. */
     private static void write(UUID session, String path, String text) throws SandboxException {
         sandbox.writeFile(session, path, new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)), MAX_UPLOAD);
     }
 
-    /** Reads a file from the session's /workspace as text. */
     private static String read(UUID session, String path) throws SandboxException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         sandbox.readFile(session, path, out);
@@ -592,7 +586,6 @@ class DockerSessionSandboxTests {
         return sandbox.exec(session, new ExecSpec(UUID.randomUUID(), kind, code, null, 10));
     }
 
-    /** The names of the session folders on the host, wherever they are under the sessions folder. */
     private static List<String> sessionFolders() throws IOException {
         Path sessionsDir = JOBS_DIR.resolve("sessions");
         if (!Files.exists(sessionsDir)) {

@@ -11,11 +11,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Copies what a {@code docker exec} writes to stdout, byte for byte, into a stream. For reading a
- * file out of a session, so unlike {@link OutputCollector} it has no size limit and does not
- * decode text. It keeps only the start of stderr, for the error message.
- *
- * <p>If writing to the stream fails, such as when the client has gone away, the rest of stdout is
+ * For reading a file out of a session, so unlike {@link OutputCollector} it has no size limit and
+ * does not decode text. Once writing fails, such as when the client has gone away, the rest is
  * read and dropped, so the exec can still end.
  */
 final class ByteCopier extends ResultCallback.Adapter<Frame> {
@@ -27,7 +24,6 @@ final class ByteCopier extends ResultCallback.Adapter<Frame> {
     private long copied;
     private IOException writeFailure;
 
-    /** Counted down when Docker has closed the stream, normally or with an error. */
     private final CountDownLatch ended = new CountDownLatch(1);
 
     ByteCopier(OutputStream target) {
@@ -67,11 +63,6 @@ final class ByteCopier extends ResultCallback.Adapter<Frame> {
         super.onError(throwable);
     }
 
-    /**
-     * Waits until Docker has sent everything and closed the stream.
-     *
-     * @return true if the stream has ended, false if the time ran out first
-     */
     boolean awaitEnd(long timeout, TimeUnit unit) throws InterruptedException {
         return ended.await(timeout, unit);
     }
@@ -80,7 +71,6 @@ final class ByteCopier extends ResultCallback.Adapter<Frame> {
         return copied;
     }
 
-    /** Why writing to the stream failed. Null if it did not. */
     synchronized IOException writeFailure() {
         return writeFailure;
     }
