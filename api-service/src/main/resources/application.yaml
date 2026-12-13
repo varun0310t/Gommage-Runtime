@@ -84,6 +84,9 @@ spring:
 
 server:
   port: 8080
+  # Only this machine can reach the API unless GOMMAGE_API_ADDRESS names another address, such as
+  # 0.0.0.0 for every network: it has no authentication, and anyone who reaches it can run code.
+  address: ${GOMMAGE_API_ADDRESS:127.0.0.1}
 
 gommage:
   stream:
