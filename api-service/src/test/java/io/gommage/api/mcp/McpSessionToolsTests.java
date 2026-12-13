@@ -14,6 +14,7 @@ import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.SessionEndReason;
+import io.gommage.common.session.SessionStatus;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.WorkerRepository;
 import io.modelcontextprotocol.client.McpClient;
@@ -21,11 +22,21 @@ import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpSchema.ImageContent;
+import io.modelcontextprotocol.spec.McpSchema.ResourceLink;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,7 +135,17 @@ class McpSessionToolsTests {
         assertThat(end.annotations().destructiveHint()).isTrue();
         assertThat(end.annotations().idempotentHint()).isTrue();
 
-        assertThat(List.of(start, run, end)).allSatisfy(tool -> assertThat(tool.annotations().openWorldHint()).isFalse());
+        Tool list = tools.get("list_files");
+        assertThat(list.inputSchema().get("required")).asInstanceOf(LIST).containsExactly("sessionId");
+        Tool get = tools.get("get_file");
+        assertThat(get.inputSchema().get("required")).asInstanceOf(LIST).containsExactlyInAnyOrder("sessionId", "path");
+        assertThat(List.of(list, get)).allSatisfy(tool -> {
+            assertThat(tool.annotations().readOnlyHint()).isTrue();
+            assertThat(tool.annotations().idempotentHint()).isTrue();
+        });
+
+        assertThat(List.of(start, run, end, list, get))
+                .allSatisfy(tool -> assertThat(tool.annotations().openWorldHint()).isFalse());
     }
 
     // ---- a session's life -------------------------------------------------------------------
@@ -151,6 +172,8 @@ class McpSessionToolsTests {
                 .doesNotContainKey("endReason");
         assertThat(session.get("languages")).asInstanceOf(LIST).containsExactly("python", "shell");
         String id = (String) session.get("sessionId");
+        // On the host and port the agent called.
+        assertThat(session).containsEntry("filesUrl", "http://localhost:" + port + "/api/v1/sessions/" + id + "/files");
 
         CallToolResult ran = call("run_in_session", Map.of("sessionId", id, "language", "shell", "code", "ls"));
         assertThat(ran.isError()).isFalse();
@@ -236,6 +259,155 @@ class McpSessionToolsTests {
         assertThat(text(result)).isEqualTo("No worker has room for another session right now. Try again shortly.");
         // Only the first one.
         assertThat(sessions.count()).isEqualTo(1);
+    }
+
+    // ---- files ------------------------------------------------------------------------------
+
+    @Test
+    void theListingComesFromTheSessionsWorker() {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        fake.files.put("data/sales.csv", "a,b\n".getBytes(StandardCharsets.UTF_8));
+
+        CallToolResult result = call("list_files", Map.of("sessionId", id));
+
+        assertThat(result.isError()).isFalse();
+        assertThat(JsonPath.<List<String>>read(text(result), "$.files[*].path")).containsExactly("data/sales.csv");
+        assertThat(JsonPath.<Integer>read(text(result), "$.files[0].size")).isEqualTo(4);
+        assertThat(JsonPath.<Boolean>read(text(result), "$.truncated")).isFalse();
+    }
+
+    @ParameterizedTest
+    @MethodSource("images")
+    void anImageComesBackAsAnImageForTheModelToSee(String type, byte[] start) {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        byte[] image = Arrays.copyOf(start, 50_000);
+        // Named as some other type: the image type comes from the bytes.
+        fake.files.put("plots/sales.dat", image);
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "plots/sales.dat"));
+
+        assertThat(result.isError()).isFalse();
+        assertThat(result.content()).singleElement().isInstanceOfSatisfying(ImageContent.class, content -> {
+            assertThat(content.mimeType()).isEqualTo(type);
+            assertThat(Base64.getDecoder().decode(content.data())).isEqualTo(image);
+        });
+    }
+
+    static Stream<Arguments> images() {
+        return Stream.of(
+                arguments("image/png", new byte[] {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}),
+                arguments("image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}),
+                arguments("image/gif", "GIF89a".getBytes(StandardCharsets.US_ASCII)),
+                arguments("image/webp", "RIFF\0\0\0\0WEBPVP8 ".getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test
+    void aTextFileComesBackAsItsText() {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        String notes = "Café sales\n" + "x".repeat(60_000);
+        fake.files.put("notes.md", notes.getBytes(StandardCharsets.UTF_8));
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "./notes.md"));
+
+        assertThat(result.isError()).isFalse();
+        assertThat(text(result)).isEqualTo(notes);
+    }
+
+    @ParameterizedTest
+    @MethodSource("filesNotShown")
+    void aFileThatIsNotShownComesBackAsALinkToDownloadIt(String path, byte[] content, String type) {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        fake.files.put(path, content);
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/" + path;
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", path));
+
+        assertThat(result.isError()).isFalse();
+        assertThat(result.content()).hasSize(2);
+        assertThat(((TextContent) result.content().get(0)).text()).isEqualTo(path + " is " + content.length
+                + " bytes of " + type + ", which get_file does not show. Download it with: curl -o '" + name + "' '" + url + "'");
+        assertThat(result.content().get(1)).isInstanceOfSatisfying(ResourceLink.class, link -> {
+            assertThat(link.uri()).isEqualTo(url);
+            assertThat(link.name()).isEqualTo(name);
+            assertThat(link.size()).isEqualTo(content.length);
+            assertThat(link.mimeType()).isEqualTo(type);
+        });
+    }
+
+    static Stream<Arguments> filesNotShown() {
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        return Stream.of(
+                arguments("data/big.txt", "a".repeat(64 * 1024 + 1).getBytes(StandardCharsets.UTF_8), "text/plain"),
+                arguments("model.bin", new byte[] {'a', 0, 'b'}, "application/octet-stream"),
+                arguments("plots/huge.png", Arrays.copyOf(png, 1024 * 1024 + 1), "image/png"),
+                arguments("latin1.txt", "Café".getBytes(StandardCharsets.ISO_8859_1), "text/plain"));
+    }
+
+    @Test
+    void theLinkDownloadsTheFileAndItsCommandIsSafeToRun() throws Exception {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        byte[] content = {1, 0, 2, 0, 3};
+        fake.files.put("out/it's a;b.bin", content);
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "out/it's a;b.bin"));
+
+        String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/out/it%27s%20a%3Bb.bin";
+        assertThat(((TextContent) result.content().get(0)).text())
+                .endsWith("curl -o 'it'\\''s a;b.bin' '" + url + "'");
+        assertThat(((ResourceLink) result.content().get(1)).uri()).isEqualTo(url);
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            HttpResponse<byte[]> download = http.send(HttpRequest.newBuilder(URI.create(url)).build(), BodyHandlers.ofByteArray());
+            assertThat(download.statusCode()).isEqualTo(200);
+            assertThat(download.body()).isEqualTo(content);
+        }
+    }
+
+    @Test
+    void aMissingFileIsAToolErrorAndTheSessionGoesOn() {
+        worker(WORKER, 8);
+        String id = startedSession();
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "nope.txt"));
+
+        assertThat(result.isError()).isTrue();
+        assertThat(text(result)).isEqualTo("There is no file nope.txt in /workspace");
+        assertThat(sessions.findById(UUID.fromString(id)).orElseThrow().getStatus()).isEqualTo(SessionStatus.ACTIVE);
+    }
+
+    @Test
+    void aPathThatBreaksTheRulesIsAToolErrorAndTheWorkerIsNotAsked() {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+
+        CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "../etc/passwd"));
+
+        assertThat(result.isError()).isTrue();
+        assertThat(text(result)).isEqualTo("path must not contain \"..\", but was ../etc/passwd");
+        // Only the start.
+        assertThat(fake.received()).hasSize(1);
+    }
+
+    @Test
+    void theFilesOfASessionThatHasEndedAreAToolErrorThatSaysWhy() {
+        FakeWorker fake = worker(WORKER, 8);
+        String id = startedSession();
+        sessions.end(UUID.fromString(id), SessionEndReason.IDLE_TIMEOUT, Instant.now());
+        String ended = "Session " + id + " has ended: IDLE_TIMEOUT. Its files are gone. Start a new session with start_session.";
+
+        CallToolResult list = call("list_files", Map.of("sessionId", id));
+        CallToolResult get = call("get_file", Map.of("sessionId", id, "path", "notes.txt"));
+
+        assertThat(list.isError()).isTrue();
+        assertThat(text(list)).isEqualTo(ended);
+        assertThat(get.isError()).isTrue();
+        assertThat(text(get)).isEqualTo(ended);
+        assertThat(fake.received()).hasSize(1);
     }
 
     // ---- rules ------------------------------------------------------------------------------

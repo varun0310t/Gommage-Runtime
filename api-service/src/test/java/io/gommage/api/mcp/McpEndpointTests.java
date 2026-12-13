@@ -49,6 +49,7 @@ class McpEndpointTests {
                     .contains("isolated sandboxes")
                     // The limits are filled in from the gommage.jobs settings.
                     .contains("up to 60 seconds and 1024 MB")
+                    .contains("uploads one of up to 64 MB")
                     .doesNotContain("${");
         }
     }

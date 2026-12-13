@@ -7,15 +7,14 @@ import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
+import io.gommage.common.session.WorkspacePaths;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.UUID;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
@@ -23,7 +22,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.util.UriUtils;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -114,17 +112,19 @@ public class WorkerClient implements AutoCloseable {
                 .body(WorkspaceListing.class));
     }
 
-    /** Downloads one file and hands it to the receiver while the answer is still open. */
-    void download(String workerUrl, UUID sessionId, String path, FileReceiver receiver) {
-        call(() -> fileCalls.get()
+    /**
+     * Downloads one file and hands it to the receiver while the answer is still open. A receiver
+     * that stops reading early ends the connection, and the rest of the file is not sent.
+     */
+    <T> T download(String workerUrl, UUID sessionId, String path, FileReceiver<T> receiver) {
+        return call(() -> fileCalls.get()
                 .uri(fileUri(workerUrl, sessionId, path))
                 .exchange((request, response) -> {
                     if (response.getStatusCode().isError()) {
                         String body = new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
                         throw failed(response.getStatusCode().value(), body, null);
                     }
-                    receiver.receive(response.getHeaders().getContentLength(), response.getBody());
-                    return null;
+                    return receiver.receive(response.getHeaders().getContentLength(), response.getBody());
                 }));
     }
 
@@ -150,12 +150,8 @@ public class WorkerClient implements AutoCloseable {
         http.close();
     }
 
-    /** Each segment of the path is encoded on its own, so its slashes stay slashes. */
     private static URI fileUri(String workerUrl, UUID sessionId, String path) {
-        String encoded = Arrays.stream(path.split("/"))
-                .map(segment -> UriUtils.encodePathSegment(segment, StandardCharsets.UTF_8))
-                .collect(Collectors.joining("/"));
-        return URI.create(workerUrl + "/internal/sessions/" + sessionId + "/files/" + encoded);
+        return URI.create(workerUrl + "/internal/sessions/" + sessionId + "/files/" + WorkspacePaths.inUrl(path));
     }
 
     private <T> T call(Supplier<T> call) {

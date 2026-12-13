@@ -199,16 +199,17 @@ public class SessionService {
 
     /**
      * Downloads one file and hands it to the receiver. Everything that can be refused is refused
-     * before the receiver runs, so an exception here comes before any byte of the file.
+     * before the receiver runs, so a refusal comes before any byte of the file.
      *
+     * @return what the receiver made of the file
      * @throws InvalidWorkspacePathException if the path breaks the rules of {@link WorkspacePaths}
      * @throws SessionFileNotFoundException if there is no file at the path
      */
-    public void download(UUID id, String path, FileReceiver receiver) {
+    public <T> T download(UUID id, String path, FileReceiver<T> receiver) {
         String file = WorkspacePaths.normalize(path);
         Worker worker = workerOfActive(id);
         try {
-            workerClient.download(worker.getBaseUrl(), id, file, receiver);
+            return workerClient.download(worker.getBaseUrl(), id, file, receiver);
         } catch (WorkerCallException e) {
             throw fileCallFailed(id, worker, e);
         }

@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 /**
  * The sessions part of this worker's internal port. Only the API calls it; clients never reach a
@@ -89,7 +90,12 @@ class SessionController {
         try {
             sessions.readFile(id, file, response.getOutputStream());
         } catch (IOException | RuntimeException e) {
-            log.warn("The download of {} from session {} was cut short: {}", file.path(), id, e.getMessage());
+            // As when the API's get_file stops reading a file too large to show.
+            if (DisconnectedClientHelper.isClientDisconnectedException(e)) {
+                log.debug("The client stopped the download of {} from session {}", file.path(), id);
+            } else {
+                log.warn("The download of {} from session {} was cut short: {}", file.path(), id, e.getMessage());
+            }
         }
     }
 

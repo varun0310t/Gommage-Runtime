@@ -74,6 +74,14 @@ spring:
           started, and its files go with it. Call end_session when done, so its place on the worker
           is freed.
 
+          A session's files can be looked at and moved without running code. list_files lists
+          them. get_file shows one: a small image or text file as it is, and any other file as a
+          link to download it from. start_session answers with filesUrl, the REST address of the
+          session's files: GET filesUrl/<path> downloads a file, and PUT filesUrl/<path> uploads
+          one of up to ${gommage.sessions.max-file-mb} MB, creating its folders, as
+          curl -T sales.csv <filesUrl>/data/sales.csv does. Download what you need before the
+          session ends.
+
 server:
   port: 8080
 

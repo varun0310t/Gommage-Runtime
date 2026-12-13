@@ -1,7 +1,11 @@
 package io.gommage.common.session;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * The rules for a path to a file in a session's /workspace, as a client names it: relative to
@@ -66,5 +70,19 @@ public final class WorkspacePaths {
      */
     public static String inWorkspace(String path) {
         return WORKSPACE + "/" + normalize(path);
+    }
+
+    /**
+     * The path as it goes in a URL, such as plots/my%20plot.png. Each part is encoded on its own, so
+     * the slashes stay, and so is every character that means something in a URL: "?" and "#", and
+     * ";", which Spring takes for the start of a path parameter and would cut off.
+     *
+     * @throws InvalidWorkspacePathException as for {@link #normalize}
+     */
+    public static String inUrl(String path) {
+        return Arrays.stream(normalize(path).split("/"))
+                // Form encoding, but a URL path takes %20 for a space, not "+".
+                .map(part -> URLEncoder.encode(part, StandardCharsets.UTF_8).replace("+", "%20"))
+                .collect(Collectors.joining("/"));
     }
 }

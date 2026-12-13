@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 /**
  * Sessions: sandboxes that stay alive between execs, so the files one exec writes in /workspace
@@ -85,7 +86,10 @@ public class SessionController {
     @GetMapping("/{id}/files/{*path}")
     public void download(@PathVariable UUID id, @PathVariable String path, HttpServletResponse response) {
         String file = WorkspacePaths.normalize(relative(path));
-        sessionService.download(id, file, (size, content) -> send(id, file, size, content, response));
+        sessionService.download(id, file, (size, content) -> {
+            send(id, file, size, content, response);
+            return null;
+        });
     }
 
     /** Uploads the request body as one file in /workspace, creating its folders. 201. */
@@ -113,7 +117,11 @@ public class SessionController {
         try {
             content.transferTo(response.getOutputStream());
         } catch (IOException e) {
-            log.warn("The download of {} from session {} was cut short: {}", file, id, e.getMessage());
+            if (DisconnectedClientHelper.isClientDisconnectedException(e)) {
+                log.debug("The client stopped the download of {} from session {}", file, id);
+            } else {
+                log.warn("The download of {} from session {} was cut short: {}", file, id, e.getMessage());
+            }
         }
     }
 
