@@ -2,19 +2,31 @@ package io.gommage.sandbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.groups.Tuple.tuple;
 import static org.awaitility.Awaitility.await;
 
 import com.github.dockerjava.api.DockerClient;
+import io.gommage.common.session.InvalidWorkspacePathException;
+import io.gommage.common.session.WorkspaceFile;
+import io.gommage.common.session.WorkspaceListing;
 import io.gommage.sandbox.SandboxProperties.Environment;
 import io.gommage.sandbox.SandboxProperties.ExecKind;
 import io.gommage.sandbox.SandboxResult.Outcome;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -29,6 +41,9 @@ import org.junit.jupiter.api.Test;
 class DockerSessionSandboxTests {
 
     private static final String WORKER = "session-test-worker";
+
+    /** The most an upload may hold in these tests, more than the workspace has room for. */
+    private static final long MAX_UPLOAD = 64L * 1024 * 1024;
 
     /** Inside the project folder: Docker Desktop only mounts folders under the home directory. */
     private static final Path JOBS_DIR = Path.of("build", "test-session-jobs").toAbsolutePath();
@@ -362,7 +377,192 @@ class DockerSessionSandboxTests {
         assertThat(containersOf(session)).isZero();
     }
 
+    // ---- files in /workspace ----------------------------------------------------------------
+
+    @Test
+    void aListingShowsFilesFoldersAndLinksWithTheirSizes() throws Exception {
+        UUID session = start();
+        assertThat(sandbox.listFiles(session).files()).isEmpty();
+
+        exec(session, "shell", "mkdir -p data && printf hello > data/a.txt && ln -s data/a.txt link");
+        WorkspaceListing listing = sandbox.listFiles(session);
+
+        assertThat(listing.truncated()).isFalse();
+        assertThat(listing.files())
+                .extracting(WorkspaceFile::path, WorkspaceFile::type)
+                .containsExactly(
+                        tuple("data", WorkspaceFile.Type.FOLDER),
+                        tuple("data/a.txt", WorkspaceFile.Type.FILE),
+                        tuple("link", WorkspaceFile.Type.LINK));
+        WorkspaceFile file = listing.files().get(1);
+        assertThat(file.size()).isEqualTo(5);
+        assertThat(file.modifiedAt()).isBetween(Instant.now().minusSeconds(60), Instant.now().plusSeconds(60));
+    }
+
+    @Test
+    void aListingOfVeryManyFilesIsCutAtItsLimit() throws Exception {
+        UUID session = start();
+        exec(session, "shell", "for i in $(seq 1 1005); do : > f$i; done");
+
+        WorkspaceListing listing = sandbox.listFiles(session);
+
+        assertThat(listing.files()).hasSize(WorkspaceListing.MAX_ENTRIES);
+        assertThat(listing.truncated()).isTrue();
+    }
+
+    @Test
+    void aBinaryFileGoesInAndComesBackByteForByte() throws Exception {
+        UUID session = start();
+        // Three times the output limit of an exec, which a file read does not have.
+        byte[] content = new byte[3 * 1024 * 1024];
+        new Random(42).nextBytes(content);
+
+        assertThat(sandbox.writeFile(session, "data/blob.bin", new ByteArrayInputStream(content), MAX_UPLOAD))
+                .isEqualTo(content.length);
+        assertThat(sandbox.fileInfo(session, "data/blob.bin").size()).isEqualTo(content.length);
+        ByteArrayOutputStream read = new ByteArrayOutputStream();
+        assertThat(sandbox.readFile(session, "data/blob.bin", read)).isEqualTo(content.length);
+
+        assertThat(read.toByteArray()).isEqualTo(content);
+        // And the code in the session sees the same bytes.
+        assertThat(exec(session, "shell", "sha256sum data/blob.bin | cut -d' ' -f1").stdout().strip())
+                .isEqualTo(sha256(content));
+    }
+
+    @Test
+    void anUploadReplacesTheFileThatIsThereAndLeavesNothingElse() throws Exception {
+        UUID session = start();
+
+        write(session, "notes.txt", "one");
+        write(session, "notes.txt", "two");
+
+        assertThat(read(session, "notes.txt")).isEqualTo("two");
+        assertThat(sandbox.listFiles(session).files()).extracting(WorkspaceFile::path).containsExactly("notes.txt");
+    }
+
+    @Test
+    void whatIsNotAFileCannotBeRead() throws Exception {
+        UUID session = start();
+        exec(session, "shell", "mkdir folder && mkfifo pipe");
+
+        assertThatThrownBy(() -> sandbox.fileInfo(session, "missing.txt"))
+                .isInstanceOf(WorkspaceFileNotFoundException.class)
+                .hasMessage("There is no file missing.txt in /workspace");
+        assertThatThrownBy(() -> sandbox.fileInfo(session, "folder"))
+                .isInstanceOf(WorkspaceFileNotFoundException.class)
+                .hasMessage("folder is a folder, not a file");
+        assertThatThrownBy(() -> sandbox.fileInfo(session, "pipe"))
+                .isInstanceOf(WorkspaceFileNotFoundException.class)
+                .hasMessage("pipe is a named pipe, not a file");
+        assertThatThrownBy(() -> read(session, "missing.txt"))
+                .isInstanceOf(WorkspaceFileNotFoundException.class)
+                .hasMessage("There is no file missing.txt in /workspace");
+        assertThatThrownBy(() -> read(session, "folder"))
+                .isInstanceOf(WorkspaceFileNotFoundException.class)
+                .hasMessage("folder is a folder, not a file");
+    }
+
+    @Test
+    void aPathThatCouldLeaveTheWorkspaceIsRefused() throws Exception {
+        UUID session = start();
+
+        for (String path : List.of("../etc/passwd", "/etc/passwd", "data/../../etc/passwd")) {
+            assertThatThrownBy(() -> read(session, path)).isInstanceOf(InvalidWorkspacePathException.class);
+            assertThatThrownBy(() -> write(session, path, "x")).isInstanceOf(InvalidWorkspacePathException.class);
+        }
+    }
+
+    @Test
+    void aLinkCanOnlyReachTheContainersOwnFiles() throws Exception {
+        UUID session = start();
+        exec(session, "shell", "ln -s /etc/hostname hostname");
+
+        String containerHostname = exec(session, "shell", "cat /etc/hostname").stdout();
+
+        assertThat(read(session, "hostname")).isEqualTo(containerHostname);
+        Path hostHostname = Path.of("/etc/hostname");
+        if (Files.exists(hostHostname)) {
+            assertThat(read(session, "hostname")).isNotEqualTo(Files.readString(hostHostname));
+        }
+    }
+
+    @Test
+    void anUploadThatDoesNotFitLeavesTheOldFileAsItWas() throws Exception {
+        UUID session = start();
+        write(session, "notes.txt", "old");
+
+        // The workspace here holds 16 MB.
+        assertThatThrownBy(() -> sandbox.writeFile(
+                        session, "notes.txt", new ByteArrayInputStream(new byte[20 * 1024 * 1024]), MAX_UPLOAD))
+                .isInstanceOf(FileTooLargeException.class)
+                .hasMessage("The file does not fit in the space left in /workspace");
+
+        assertThat(read(session, "notes.txt")).isEqualTo("old");
+        assertThat(sandbox.listFiles(session).files()).extracting(WorkspaceFile::path).containsExactly("notes.txt");
+    }
+
+    @Test
+    void anUploadOverItsLimitIsRefusedBeforeItReachesTheWorkspace() throws Exception {
+        UUID session = start();
+
+        assertThatThrownBy(() -> sandbox.writeFile(session, "big.bin", new ByteArrayInputStream(new byte[2048]), 1024))
+                .isInstanceOf(FileTooLargeException.class)
+                .hasMessage("The file is larger than 1024 bytes, the most one upload may be");
+
+        assertThat(sandbox.listFiles(session).files()).isEmpty();
+    }
+
+    @Test
+    void aFolderCannotBeReplacedByAnUpload() throws Exception {
+        UUID session = start();
+        exec(session, "shell", "mkdir data");
+
+        assertThatThrownBy(() -> write(session, "data", "x"))
+                .isInstanceOf(InvalidWorkspacePathException.class)
+                .hasMessageStartingWith("data cannot be written: ");
+
+        assertThat(sandbox.listFiles(session).files())
+                .extracting(WorkspaceFile::path, WorkspaceFile::type)
+                .containsExactly(tuple("data", WorkspaceFile.Type.FOLDER));
+    }
+
+    @Test
+    void theHostCopyOfAnUploadIsRemovedOnceItIsInTheWorkspace() throws Exception {
+        UUID session = start();
+
+        write(session, "notes.txt", "hello");
+
+        try (Stream<Path> files = Files.list(JOBS_DIR.resolve("sessions").resolve(WORKER).resolve(session.toString()))) {
+            assertThat(files).isEmpty();
+        }
+    }
+
+    @Test
+    void theFilesOfASessionThatIsNotRunningHereCannotBeReached() {
+        UUID elsewhere = UUID.randomUUID();
+
+        assertThatThrownBy(() -> sandbox.listFiles(elsewhere)).isExactlyInstanceOf(SandboxException.class);
+        assertThatThrownBy(() -> read(elsewhere, "notes.txt")).isExactlyInstanceOf(SandboxException.class);
+        assertThatThrownBy(() -> write(elsewhere, "notes.txt", "x")).isExactlyInstanceOf(SandboxException.class);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------
+
+    /** Writes text to a file in the session's /workspace, as an upload would. */
+    private static void write(UUID session, String path, String text) throws SandboxException {
+        sandbox.writeFile(session, path, new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)), MAX_UPLOAD);
+    }
+
+    /** Reads a file from the session's /workspace as text. */
+    private static String read(UUID session, String path) throws SandboxException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        sandbox.readFile(session, path, out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static String sha256(byte[] content) throws NoSuchAlgorithmException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+    }
 
     private UUID start() throws SandboxException {
         return start(128);

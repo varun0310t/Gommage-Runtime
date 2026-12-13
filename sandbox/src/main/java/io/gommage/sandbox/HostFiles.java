@@ -1,6 +1,8 @@
 package io.gommage.sandbox;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,6 +35,34 @@ final class HostFiles {
     static void writeReadableFile(Path file, String content) throws IOException {
         Files.writeString(file, content, StandardCharsets.UTF_8);
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+    }
+
+    /**
+     * Copies the stream into the file, readable by the container's user.
+     *
+     * @return how many bytes were written
+     * @throws FileTooLargeException if the stream holds more than maxBytes. The file is deleted.
+     */
+    static long writeReadableFile(Path file, InputStream content, long maxBytes)
+            throws IOException, FileTooLargeException {
+        long written = 0;
+        try (OutputStream out = Files.newOutputStream(file)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = content.read(buffer)) != -1) {
+                written += read;
+                if (written > maxBytes) {
+                    break;
+                }
+                out.write(buffer, 0, read);
+            }
+        }
+        if (written > maxBytes) {
+            deleteFile(file);
+            throw new FileTooLargeException("The file is larger than " + maxBytes + " bytes, the most one upload may be");
+        }
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        return written;
     }
 
     /** Deletes the folder and everything in it. Logs instead of failing, so cleanup always goes on. */
