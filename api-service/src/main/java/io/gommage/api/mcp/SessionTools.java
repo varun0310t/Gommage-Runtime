@@ -84,12 +84,9 @@ public class SessionTools {
             @McpToolParam(required = false, description = "What the session runs, such as python. "
                     + "python if left out")
                     String environment,
-            @McpToolParam(required = false, description = "How much CPU the session may use, in thousandths "
-                    + "of a core: 500 is half a core. The server default if left out")
-                    Integer cpuMillicores,
-            @McpToolParam(required = false, description = "How many MB of memory the session may use. Its "
-                    + "files in /workspace count too. The server default if left out")
-                    Integer memoryMb,
+            @McpToolParam(required = false, description = "How big the session is: its CPU, memory, room in "
+                    + "/workspace and processes, such as small. The server's default size if left out")
+                    String size,
             @McpToolParam(required = false, description = "How many seconds the session may go without a run "
                     + "before it ends. The server default if left out")
                     Integer idleTimeoutSec,
@@ -98,7 +95,8 @@ public class SessionTools {
                     Integer maxLifetimeSec) {
         CreateSessionRequest request = new CreateSessionRequest(
                 environment == null ? DEFAULT_ENVIRONMENT : environment,
-                new CreateSessionRequest.Limits(cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec));
+                size,
+                new CreateSessionRequest.Limits(idleTimeoutSec, maxLifetimeSec));
         return results.answer(() -> resultOf(sessionService.create(results.validated(request))));
     }
 

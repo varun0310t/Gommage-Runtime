@@ -114,7 +114,7 @@ class McpSessionToolsTests {
         Tool start = tools.get("start_session");
         assertThat(start.inputSchema().get("properties"))
                 .asInstanceOf(MAP)
-                .containsOnlyKeys("environment", "cpuMillicores", "memoryMb", "idleTimeoutSec", "maxLifetimeSec");
+                .containsOnlyKeys("environment", "size", "idleTimeoutSec", "maxLifetimeSec");
         // Every argument has a default.
         assertThat(start.inputSchema().getOrDefault("required", List.of())).asInstanceOf(LIST).isEmpty();
         assertThat(start.annotations().destructiveHint()).isFalse();
@@ -148,21 +148,38 @@ class McpSessionToolsTests {
     // ---- a session's life -------------------------------------------------------------------
 
     @Test
+    void aSessionIsStartedAtTheSizeItAsksFor() {
+        worker(WORKER, 8);
+
+        Map<String, Object> session = answer(call("start_session", Map.of("size", "large")));
+
+        assertThat(session)
+                .containsEntry("size", "large")
+                .containsEntry("cpuMillicores", 2000)
+                .containsEntry("memoryMb", 2048)
+                .containsEntry("workspaceMb", 1024)
+                .containsEntry("processes", 256);
+    }
+
+    @Test
     void aSessionIsStartedRunInAndEndedOnItsWorker() {
         FakeWorker fake = worker(WORKER, 8);
         fake.execAnswer = new Answer(200, """
                 {"status": "SUCCEEDED", "failureReason": null, "exitCode": 0, "stdout": "notes.txt\\n",
                  "stderr": "", "outputTruncated": false, "durationMs": 12}""");
 
-        // Started with no arguments at all: python, with the default limits.
+        // Started with no arguments at all: python, at the default size, with the default times.
         CallToolResult started = call("start_session", Map.of());
         assertThat(started.isError()).isFalse();
         Map<String, Object> session = answer(started);
         assertThat(session)
                 .containsEntry("status", "ACTIVE")
                 .containsEntry("environment", "python")
+                .containsEntry("size", "small")
                 .containsEntry("cpuMillicores", 500)
                 .containsEntry("memoryMb", 512)
+                .containsEntry("workspaceMb", 256)
+                .containsEntry("processes", 64)
                 .containsEntry("idleTimeoutSec", 600)
                 .containsEntry("maxLifetimeSec", 3600)
                 .containsKey("expiresAt")
@@ -431,7 +448,8 @@ class McpSessionToolsTests {
         return Stream.of(
                 arguments(Map.of("environment", "ruby"), "Unknown environment 'ruby'. Available: [python]"),
                 arguments(Map.of("environment", " "), "environment "),
-                arguments(Map.of("memoryMb", 0), "limits.memoryMb "),
+                arguments(Map.of("size", "huge"), "Unknown size 'huge'. Available: [small, medium, large]"),
+                arguments(Map.of("idleTimeoutSec", 0), "limits.idleTimeoutSec "),
                 arguments(Map.of("idleTimeoutSec", 601), "limits.idleTimeoutSec must be at most 600"));
     }
 

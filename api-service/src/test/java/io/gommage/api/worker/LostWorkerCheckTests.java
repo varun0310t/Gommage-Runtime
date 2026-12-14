@@ -155,7 +155,7 @@ class LostWorkerCheckTests {
     @Test
     void theSessionsOfASilentWorkerEndInTheSameRun() {
         workers.register("silent", URL, 4, aMinuteAgo);
-        UUID session = sessions.save(new Session("python", 500, 512, 600, 3600, "silent")).getId();
+        UUID session = sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, "silent")).getId();
         UUID job = runningJob("silent", aMinuteAgo);
 
         check.run();

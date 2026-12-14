@@ -44,9 +44,10 @@ class McpEndpointTests {
             assertThat(server.serverInfo().version()).isEqualTo("0.1.0");
             assertThat(server.instructions())
                     .contains("isolated sandboxes")
-                    // The limits are filled in from the gommage.jobs settings.
+                    // The limits are filled in from the gommage.jobs and gommage.sessions settings.
                     .contains("up to 60 seconds and 1024 MB")
-                    .contains("uploads one of up to 64 MB")
+                    .contains("small unless it asks for another")
+                    .contains("uploads one of up to 1024 MB")
                     .doesNotContain("${");
         }
     }

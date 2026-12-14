@@ -512,7 +512,9 @@ class WorkerSessionTests {
 
     /** As the API does: STARTING on the given worker. */
     private UUID place(String environment, String workerId, int idleTimeoutSec, int maxLifetimeSec) {
-        UUID id = rows.save(new Session(environment, 500, 256, idleTimeoutSec, maxLifetimeSec, workerId)).getId();
+        Session row = new Session(
+                environment, "small", 500, 256, WORKSPACE_MB, PROCESSES, idleTimeoutSec, maxLifetimeSec, workerId);
+        UUID id = rows.save(row).getId();
         placed.add(id);
         return id;
     }
@@ -533,7 +535,8 @@ class WorkerSessionTests {
     }
 
     private HttpResponse<String> start(UUID id) {
-        return start(id, WORKSPACE_MB, PROCESSES);
+        Session row = rows.findById(id).orElseThrow();
+        return start(id, row.getWorkspaceMb(), row.getProcesses());
     }
 
     private HttpResponse<String> start(UUID id, int workspaceMb, int processes) {

@@ -107,28 +107,34 @@ class SessionApiTests {
         assertThat(row.getStatus()).isEqualTo(SessionStatus.ACTIVE);
         assertThat(row.getContainerId()).isEqualTo(FakeWorker.CONTAINER);
 
-        // Only the chosen worker was asked, with the session's id and the default limits.
+        // Only the chosen worker was asked, with the session's id, the default size's numbers and the
+        // default times.
         assertThat(busy.received()).isEmpty();
         assertThat(stale.received()).isEmpty();
         assertThat(full.received()).isEmpty();
         assertThat(idle.received()).hasSize(1);
         assertThat(idle.received().getFirst().path()).isEqualTo("/internal/sessions");
-        assertSameJson(idle.received().getFirst().body(), new StartSessionRequest(id, "python", 500, 512, 64, 64, 600, 3600));
+        assertSameJson(idle.received().getFirst().body(), new StartSessionRequest(id, "python", 500, 512, 256, 64, 600, 3600));
     }
 
     @Test
-    void createAnswersWithTheSessionAndTheLimitsItAskedFor() {
-        worker("w1", 8);
+    void createAnswersWithTheSessionItsSizeAndItsLimits() {
+        FakeWorker fake = worker("w1", 8);
 
         MvcTestResult result = create("""
-                {"environment": "python", "limits": {"memoryMb": 256, "idleTimeoutSec": 60}}""");
+                {"environment": "python", "size": "medium", "limits": {"idleTimeoutSec": 60}}""");
 
         assertThat(result).hasStatus(HttpStatus.CREATED);
         String body = bodyOf(result);
         assertThat((String) JsonPath.read(body, "$.status")).isEqualTo("ACTIVE");
         assertThat((String) JsonPath.read(body, "$.environment")).isEqualTo("python");
+        assertThat((String) JsonPath.read(body, "$.size")).isEqualTo("medium");
         assertThat(json.readTree(body).get("limits")).isEqualTo(json.readTree("""
-                {"cpuMillicores": 500, "memoryMb": 256, "idleTimeoutSec": 60, "maxLifetimeSec": 3600}"""));
+                {"cpuMillicores": 1000, "memoryMb": 1024, "workspaceMb": 512, "processes": 128,
+                 "idleTimeoutSec": 60, "maxLifetimeSec": 3600}"""));
+        assertSameJson(
+                fake.received().getFirst().body(),
+                new StartSessionRequest(idOf(result), "python", 1000, 1024, 512, 128, 60, 3600));
         Instant createdAt = Instant.parse(JsonPath.read(body, "$.createdAt"));
         assertThat(Instant.parse(JsonPath.<String>read(body, "$.expiresAt"))).isEqualTo(createdAt.plusSeconds(3600));
         assertThat((Object) JsonPath.read(body, "$.lastUsedAt")).isNotNull();
@@ -170,11 +176,11 @@ class SessionApiTests {
         "{}",
         "{\"environment\": \" \"}",
         "{\"environment\": \"ruby\"}",
-        "{\"environment\": \"python\", \"limits\": {\"cpuMillicores\": 2001}}",
-        "{\"environment\": \"python\", \"limits\": {\"memoryMb\": 1025}}",
+        "{\"environment\": \"python\", \"size\": \"huge\"}",
+        "{\"environment\": \"python\", \"size\": \"\"}",
         "{\"environment\": \"python\", \"limits\": {\"idleTimeoutSec\": 601}}",
         "{\"environment\": \"python\", \"limits\": {\"maxLifetimeSec\": 3601}}",
-        "{\"environment\": \"python\", \"limits\": {\"memoryMb\": 0}}",
+        "{\"environment\": \"python\", \"limits\": {\"idleTimeoutSec\": 0}}",
         "{\"environment\": ",
     })
     void createRejectsAnInvalidRequest(String body) {
@@ -187,11 +193,35 @@ class SessionApiTests {
 
     @Test
     void aValidationErrorNamesTheField() {
-        MvcTestResult result = create("{\"limits\": {\"memoryMb\": 0}}");
+        MvcTestResult result = create("{\"limits\": {\"idleTimeoutSec\": 0}}");
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.errors.environment").isNotNull();
-        assertThat(result).bodyJson().extractingPath("$.errors['limits.memoryMb']").isNotNull();
+        assertThat(result).bodyJson().extractingPath("$.errors['limits.idleTimeoutSec']").isNotNull();
+    }
+
+    @Test
+    void anUnknownSizeIsRefusedWithTheSizesThereAre() {
+        worker("w1", 8);
+
+        MvcTestResult result = create("{\"environment\": \"python\", \"size\": \"huge\"}");
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.detail")
+                .isEqualTo("Unknown size 'huge'. Available: [small, medium, large]");
+    }
+
+    @Test
+    void theSizesAreListedInTheirOrderWithTheDefault() {
+        MvcTestResult result = mvc.get().uri(SESSIONS + "/sizes").exchange();
+
+        assertThat(result).hasStatus(HttpStatus.OK);
+        assertThat(json.readTree(bodyOf(result))).isEqualTo(json.readTree("""
+                {"defaultSize": "small",
+                 "sizes": [
+                   {"name": "small", "cpuMillicores": 500, "memoryMb": 512, "workspaceMb": 256, "processes": 64},
+                   {"name": "medium", "cpuMillicores": 1000, "memoryMb": 1024, "workspaceMb": 512, "processes": 128},
+                   {"name": "large", "cpuMillicores": 2000, "memoryMb": 2048, "workspaceMb": 1024, "processes": 256}]}"""));
     }
 
     // ---- execs ------------------------------------------------------------------------------
@@ -558,7 +588,7 @@ class SessionApiTests {
 
     /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
-        sessions.save(new Session("python", 500, 512, 600, 3600, workerId));
+        sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private UUID createdSession() {

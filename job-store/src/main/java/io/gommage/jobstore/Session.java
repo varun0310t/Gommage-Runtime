@@ -34,11 +34,21 @@ public class Session {
     @Column(nullable = false)
     private String environment;
 
+    /** Such as "small". The numbers it stood for are kept below. Null for sessions from before sizes. */
+    private String size;
+
     @Column(nullable = false)
     private int cpuMillicores;
 
+    /** For its programs. /workspace is held in memory too, on top. */
     @Column(nullable = false)
     private int memoryMb;
+
+    @Column(nullable = false)
+    private int workspaceMb;
+
+    @Column(nullable = false)
+    private int processes;
 
     @Column(nullable = false)
     private int idleTimeoutSec;
@@ -66,11 +76,22 @@ public class Session {
     }
 
     public Session(
-            String environment, int cpuMillicores, int memoryMb, int idleTimeoutSec, int maxLifetimeSec, String workerId) {
+            String environment,
+            String size,
+            int cpuMillicores,
+            int memoryMb,
+            int workspaceMb,
+            int processes,
+            int idleTimeoutSec,
+            int maxLifetimeSec,
+            String workerId) {
         this.status = SessionStatus.STARTING;
         this.environment = environment;
+        this.size = size;
         this.cpuMillicores = cpuMillicores;
         this.memoryMb = memoryMb;
+        this.workspaceMb = workspaceMb;
+        this.processes = processes;
         this.idleTimeoutSec = idleTimeoutSec;
         this.maxLifetimeSec = maxLifetimeSec;
         this.workerId = workerId;
@@ -97,12 +118,24 @@ public class Session {
         return environment;
     }
 
+    public String getSize() {
+        return size;
+    }
+
     public int getCpuMillicores() {
         return cpuMillicores;
     }
 
     public int getMemoryMb() {
         return memoryMb;
+    }
+
+    public int getWorkspaceMb() {
+        return workspaceMb;
+    }
+
+    public int getProcesses() {
+        return processes;
     }
 
     public int getIdleTimeoutSec() {

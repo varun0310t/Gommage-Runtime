@@ -100,6 +100,20 @@ class SessionRepositoryTests {
     }
 
     @Test
+    void aSessionKeepsItsSizeAndTheNumbersItStoodFor() {
+        UUID id = sessions.save(new Session("python", "medium", 1000, 1024, 512, 128, 300, 1800, "w1")).getId();
+
+        Session session = reload(id);
+        assertThat(session.getSize()).isEqualTo("medium");
+        assertThat(session.getCpuMillicores()).isEqualTo(1000);
+        assertThat(session.getMemoryMb()).isEqualTo(1024);
+        assertThat(session.getWorkspaceMb()).isEqualTo(512);
+        assertThat(session.getProcesses()).isEqualTo(128);
+        assertThat(session.getIdleTimeoutSec()).isEqualTo(300);
+        assertThat(session.getMaxLifetimeSec()).isEqualTo(1800);
+    }
+
+    @Test
     void aSessionIsActivatedOnlyOnce() {
         Session session = newSession("w1");
 
@@ -187,7 +201,7 @@ class SessionRepositoryTests {
     }
 
     private Session newSession(String workerId) {
-        return sessions.save(new Session("python", 500, 512, 600, 3600, workerId));
+        return sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private Session reload(UUID id) {

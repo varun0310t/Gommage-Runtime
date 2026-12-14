@@ -60,12 +60,13 @@ spring:
           To keep files between runs, use a session. start_session starts one, run_in_session runs
           code in its /workspace folder, where the files of earlier runs are, and end_session ends
           it. A run in a session gets ${gommage.sessions.exec-timeout.default-sec} seconds unless it
-          asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. The files
-          in /workspace count against the session's memory. Unless start_session asks otherwise, a
-          session ends by itself after ${gommage.sessions.default-limits.idle-timeout-sec} seconds
-          without a run, or ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it
-          started, and its files go with it. Call end_session when done, so its place on the worker
-          is freed.
+          asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. The size
+          start_session asks for sets the session's CPU, memory, room in /workspace and processes:
+          ${gommage.sessions.default-size} unless it asks for another. Unless start_session asks
+          otherwise, a session ends by itself after
+          ${gommage.sessions.default-limits.idle-timeout-sec} seconds without a run, or
+          ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it started, and its
+          files go with it. Call end_session when done, so its place on the worker is freed.
 
           A session's files can be looked at and moved without running code. list_files lists
           them. get_file shows one: a small image or text file as it is, and any other file as a
@@ -108,16 +109,20 @@ gommage:
     # gommage.sandbox.sessions.environments.
     environments:
       python: [python, shell]
+    # What a session can be started at, in any environment. memory-mb is for its programs.
+    # /workspace is held in memory too, so a session takes memory-mb plus workspace-mb of its
+    # worker's memory.
+    sizes:
+      small: {cpu-millicores: 500, memory-mb: 512, workspace-mb: 256, processes: 64}
+      medium: {cpu-millicores: 1000, memory-mb: 1024, workspace-mb: 512, processes: 128}
+      large: {cpu-millicores: 2000, memory-mb: 2048, workspace-mb: 1024, processes: 256}
+    default-size: small
     max-code-bytes: 65536
-    # For a session that does not ask. memory-mb also holds the files in /workspace.
+    # For a session that does not ask.
     default-limits:
-      cpu-millicores: 500
-      memory-mb: 512
       idle-timeout-sec: 600
       max-lifetime-sec: 3600
     max-limits:
-      cpu-millicores: 2000
-      memory-mb: 1024
       idle-timeout-sec: 600
       max-lifetime-sec: 3600
     exec-timeout:
@@ -126,8 +131,9 @@ gommage:
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
     # an exec may take to answer.
     max-waiting-execs: 4
-    # A worker also refuses a file that does not fit in what is left of the session's /workspace.
-    max-file-mb: 64
+    # The largest workspace. A worker also refuses a file that does not fit in what is left of the
+    # session's own /workspace.
+    max-file-mb: 1024
   workers:
     # About three missed heartbeats (gommage.worker.heartbeat-every on the workers). A job only
     # counts as lost once it has been running this long, too.

@@ -18,8 +18,11 @@ public record SessionResult(
         SessionStatus status,
         String environment,
         Set<String> languages,
+        String size,
         Integer cpuMillicores,
         Integer memoryMb,
+        Integer workspaceMb,
+        Integer processes,
         Integer idleTimeoutSec,
         Integer maxLifetimeSec,
         Instant expiresAt,
@@ -29,15 +32,18 @@ public record SessionResult(
     static SessionResult of(Session session, Set<String> languages, String filesUrl) {
         if (session.getStatus().isFinal()) {
             return new SessionResult(session.getId(), session.getStatus(), null, null, null, null, null, null, null,
-                    null, session.getEndReason());
+                    null, null, null, null, session.getEndReason());
         }
         return new SessionResult(
                 session.getId(),
                 session.getStatus(),
                 session.getEnvironment(),
                 languages,
+                session.getSize(),
                 session.getCpuMillicores(),
                 session.getMemoryMb(),
+                session.getWorkspaceMb(),
+                session.getProcesses(),
                 session.getIdleTimeoutSec(),
                 session.getMaxLifetimeSec(),
                 session.expiresAt(),
