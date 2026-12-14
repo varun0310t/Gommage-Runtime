@@ -218,7 +218,8 @@ public final class DockerSandboxRunner implements SandboxRunner {
     }
 
     private String createContainer(JobSpec spec, Language language, Path jobDir) {
-        HostConfig hostConfig = ContainerRestrictions.hostConfig(properties, spec.cpuMillicores(), spec.memoryMb())
+        HostConfig hostConfig = ContainerRestrictions.hostConfig(
+                        properties, spec.cpuMillicores(), spec.memoryMb(), properties.pidsLimit())
                 .withTmpFs(Map.of("/tmp", "rw,size=" + properties.tmpfsMb() + "m"))
                 .withBinds(new Bind(jobDir.toString(), new Volume("/job"), AccessMode.ro))
                 // As for sessions: Docker's init runs as PID 1 and cleans up the processes that

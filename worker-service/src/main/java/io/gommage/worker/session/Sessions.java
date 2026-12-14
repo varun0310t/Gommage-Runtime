@@ -66,7 +66,6 @@ public class Sessions {
     private final String workerId;
     private final int maxSessions;
     private final int maxWaitingExecs;
-    private final long maxUploadBytes;
 
     private final Map<UUID, Held> held = new ConcurrentHashMap<>();
 
@@ -90,8 +89,6 @@ public class Sessions {
         this.workerId = workerProperties.id();
         this.maxSessions = workerProperties.maxSessions();
         this.maxWaitingExecs = workerProperties.maxWaitingExecs();
-        // A larger file could never fit in /workspace.
-        this.maxUploadBytes = sandboxProperties.sessions().workspaceMb() * 1024L * 1024L;
     }
 
     // ---- starting ---------------------------------------------------------------------------
@@ -110,6 +107,8 @@ public class Sessions {
                     request.environment(),
                     request.cpuMillicores(),
                     request.memoryMb(),
+                    request.workspaceMb(),
+                    request.processes(),
                     request.maxLifetimeSec() + CONTAINER_EXTRA_LIFETIME_SEC));
         } catch (SandboxException | RuntimeException e) {
             synchronized (this) {
@@ -146,10 +145,12 @@ public class Sessions {
         }
         if (request.cpuMillicores() < 1
                 || request.memoryMb() < 1
+                || request.workspaceMb() < 1
+                || request.processes() < 1
                 || request.idleTimeoutSec() < 1
                 || request.maxLifetimeSec() < 1) {
-            throw new InvalidSessionRequestException(
-                    "cpuMillicores, memoryMb, idleTimeoutSec and maxLifetimeSec must all be at least 1");
+            throw new InvalidSessionRequestException("cpuMillicores, memoryMb, workspaceMb, processes, "
+                    + "idleTimeoutSec and maxLifetimeSec must all be at least 1");
         }
     }
 
@@ -272,11 +273,11 @@ public class Sessions {
     // ---- files ------------------------------------------------------------------------------
 
     public WorkspaceListing listFiles(UUID id) {
-        return onFiles(id, () -> sandbox.listFiles(id));
+        return onFiles(id, _ -> sandbox.listFiles(id));
     }
 
     public WorkspaceFile fileInfo(UUID id, String path) {
-        return onFiles(id, () -> sandbox.fileInfo(id, path));
+        return onFiles(id, _ -> sandbox.fileInfo(id, path));
     }
 
     /**
@@ -286,14 +287,14 @@ public class Sessions {
      * @throws IOException if the file got shorter since
      */
     public void readFile(UUID id, WorkspaceFile file, OutputStream target) throws IOException {
-        long read = onFiles(id, () -> sandbox.readFile(id, file.path(), new CappedOutputStream(target, file.size())));
+        long read = onFiles(id, _ -> sandbox.readFile(id, file.path(), new CappedOutputStream(target, file.size())));
         if (read < file.size()) {
             throw new IOException(file.path() + " got shorter while it was read");
         }
     }
 
     public WorkspaceFile writeFile(UUID id, String path, InputStream content) {
-        long size = onFiles(id, () -> sandbox.writeFile(id, path, content, maxUploadBytes));
+        long size = onFiles(id, session -> sandbox.writeFile(id, path, content, session.workspaceBytes()));
         return new WorkspaceFile(WorkspacePaths.normalize(path), WorkspaceFile.Type.FILE, size, Instant.now());
     }
 
@@ -308,7 +309,7 @@ public class Sessions {
             if (session.endReason() != null) {
                 throw new SessionEndedException(id, session.endReason());
             }
-            T result = work.run();
+            T result = work.run(session);
             touchRow(id);
             return result;
         } catch (WorkspaceFileNotFoundException e) {
@@ -332,7 +333,7 @@ public class Sessions {
 
     @FunctionalInterface
     private interface FileWork<T> {
-        T run() throws SandboxException;
+        T run(Held session) throws SandboxException;
     }
 
     // ---- ending -----------------------------------------------------------------------------
@@ -503,6 +504,11 @@ public class Sessions {
 
         Instant expiresAt() {
             return createdAt.plusSeconds(request.maxLifetimeSec());
+        }
+
+        /** A larger upload could never fit. */
+        long workspaceBytes() {
+            return request.workspaceMb() * 1024L * 1024L;
         }
 
         Instant idleUntil() {

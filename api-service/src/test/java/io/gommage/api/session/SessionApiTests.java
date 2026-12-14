@@ -113,7 +113,7 @@ class SessionApiTests {
         assertThat(full.received()).isEmpty();
         assertThat(idle.received()).hasSize(1);
         assertThat(idle.received().getFirst().path()).isEqualTo("/internal/sessions");
-        assertSameJson(idle.received().getFirst().body(), new StartSessionRequest(id, "python", 500, 512, 600, 3600));
+        assertSameJson(idle.received().getFirst().body(), new StartSessionRequest(id, "python", 500, 512, 64, 64, 600, 3600));
     }
 
     @Test

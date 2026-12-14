@@ -42,7 +42,7 @@ class DockerSandboxRunnerTests {
             64,
             64,
             256,
-            new SandboxProperties.Sessions(Map.of(), 64));
+            new SandboxProperties.Sessions(Map.of()));
 
     private static DockerClient docker;
     private static DockerSandboxRunner runner;

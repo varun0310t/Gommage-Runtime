@@ -40,6 +40,10 @@ public class SessionService {
 
     private static final Logger log = LoggerFactory.getLogger(SessionService.class);
 
+    /** What every session got before sessions had sizes. */
+    private static final int WORKSPACE_MB = 64;
+    private static final int PROCESSES = 64;
+
     private final SessionRepository sessions;
     private final WorkerRepository workers;
     private final WorkerClient workerClient;
@@ -93,7 +97,8 @@ public class SessionService {
         try {
             StartSessionResponse started = workerClient.start(
                     worker.getBaseUrl(),
-                    new StartSessionRequest(id, environment, cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec));
+                    new StartSessionRequest(id, environment, cpuMillicores, memoryMb, WORKSPACE_MB, PROCESSES,
+                            idleTimeoutSec, maxLifetimeSec));
             containerId = started == null ? null : started.containerId();
             if (containerId == null) {
                 throw new WorkerCallException(201, "The answer named no container", null, null, null);

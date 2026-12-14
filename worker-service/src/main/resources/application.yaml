@@ -60,10 +60,9 @@ gommage:
         image: sandbox-python
         file: main.py
         command: [sh, -c, "exec python /job/main.py < /job/stdin"]
-    # An exec's command gets the code file's path as its last argument. /workspace is held in
-    # memory, so workspace-mb counts against a session's memory.
+    # An exec's command gets the code file's path as its last argument. Each session's limits,
+    # the size of its /workspace among them, come from the API.
     sessions:
-      workspace-mb: 64
       environments:
         python:
           image: sandbox-python

@@ -6,6 +6,7 @@ import static org.assertj.core.groups.Tuple.tuple;
 import static org.awaitility.Awaitility.await;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.HostConfig;
 import io.gommage.common.session.InvalidWorkspacePathException;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
@@ -39,6 +40,9 @@ class DockerSessionSandboxTests {
 
     private static final String WORKER = "session-test-worker";
 
+    private static final int WORKSPACE_MB = 16;
+    private static final int PROCESSES = 64;
+
     /** More than the workspace has room for. */
     private static final long MAX_UPLOAD = 64L * 1024 * 1024;
 
@@ -56,8 +60,7 @@ class DockerSessionSandboxTests {
             new SandboxProperties.Sessions(
                     Map.of("python", new Environment("sandbox-python", Map.of(
                             "python", new ExecKind("py", List.of("python")),
-                            "shell", new ExecKind("sh", List.of("sh"))))),
-                    16));
+                            "shell", new ExecKind("sh", List.of("sh")))))));
 
     private static DockerClient docker;
     private static DockerSessionSandbox sandbox;
@@ -163,11 +166,59 @@ class DockerSessionSandboxTests {
 
     @Test
     void theWorkspaceCannotGrowPastItsSize() throws Exception {
-        UUID session = start();
+        UUID session = start(128, 24, PROCESSES);
 
         SandboxResult result = exec(session, "shell", "dd if=/dev/zero of=big bs=1M count=32 2>/dev/null; du -m big | cut -f1");
 
-        assertThat(result.stdout().strip()).isEqualTo("16");
+        assertThat(result.stdout().strip()).isEqualTo("24");
+    }
+
+    @Test
+    void aSessionCannotStartMoreProcessesThanItsLimit() throws Exception {
+        UUID session = start(128, WORKSPACE_MB, 16);
+
+        SandboxResult result = exec(session, "python", """
+                import subprocess
+                started, refused = [], 0
+                for _ in range(32):
+                    try:
+                        started.append(subprocess.Popen(['sleep', '10']))
+                    except OSError:
+                        refused += 1
+                for process in started:
+                    process.kill()
+                print(len(started) < 16, refused > 0)
+                """);
+
+        assertThat(result.stdout()).as(result.stderr()).isEqualTo("True True\n");
+    }
+
+    @Test
+    void theContainerGetsTheMemoryOfItsProgramsAndItsWorkspaceTogether() throws Exception {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+
+        String containerId = sandbox.start(new SessionSpec(session, WORKER, "python", 750, 96, 24, 32, 120));
+
+        HostConfig host = docker.inspectContainerCmd(containerId).exec().getHostConfig();
+        assertThat(host.getMemory()).isEqualTo(120L * 1024 * 1024);
+        assertThat(host.getMemorySwap()).isEqualTo(120L * 1024 * 1024);
+        assertThat(host.getNanoCPUs()).isEqualTo(750_000_000L);
+        assertThat(host.getPidsLimit()).isEqualTo(32L);
+        assertThat(host.getTmpFs()).containsEntry("/workspace", "rw,size=24m,uid=65534,gid=65534,mode=0755");
+    }
+
+    @Test
+    void aFullWorkspaceLeavesTheProgramsTheirMemory() throws Exception {
+        UUID session = start(96, 48, PROCESSES);
+        exec(session, "shell", "dd if=/dev/zero of=big bs=1M count=46 2>/dev/null");
+
+        // 46 MB of files and 50 MB of data: more than the 96 MB the programs have on their own.
+        SandboxResult result = exec(session, "python", "x = b'x' * (50 * 1024 * 1024); print('fits')");
+
+        assertThat(result.outcome()).isEqualTo(Outcome.EXITED);
+        assertThat(result.exitCode()).as(result.stderr()).isZero();
+        assertThat(result.stdout()).isEqualTo("fits\n");
     }
 
     @Test
@@ -270,7 +321,7 @@ class DockerSessionSandboxTests {
     void aSessionRemovesItselfAtTheEndOfItsLifetime() throws Exception {
         UUID session = UUID.randomUUID();
         started.add(session);
-        sandbox.start(new SessionSpec(session, WORKER, "python", 500, 128, 3));
+        sandbox.start(spec(session, WORKER, "python", 3));
         assertThat(sandbox.isRunning(session)).isTrue();
 
         await().atMost(Duration.ofSeconds(20)).until(() -> containersOf(session) == 0);
@@ -310,7 +361,7 @@ class DockerSessionSandboxTests {
         UUID session = UUID.randomUUID();
         started.add(session);
 
-        assertThatThrownBy(() -> sandbox.start(new SessionSpec(session, WORKER, "cobol", 500, 128, 60)))
+        assertThatThrownBy(() -> sandbox.start(spec(session, WORKER, "cobol", 60)))
                 .isInstanceOf(SandboxException.class)
                 .hasMessageContaining("cobol");
     }
@@ -320,7 +371,7 @@ class DockerSessionSandboxTests {
         UUID mine = start();
         UUID someoneElses = UUID.randomUUID();
         started.add(someoneElses);
-        sandbox.start(new SessionSpec(someoneElses, "another-worker", "python", 500, 128, 60));
+        sandbox.start(spec(someoneElses, "another-worker", "python", 60));
 
         assertThat(sandbox.removeLeftovers(WORKER)).containsExactly(mine);
 
@@ -350,7 +401,7 @@ class DockerSessionSandboxTests {
     void removeLeftoversAlsoRemovesTheFolderOfASessionWhoseContainerIsGone() throws Exception {
         UUID session = UUID.randomUUID();
         started.add(session);
-        String containerId = sandbox.start(new SessionSpec(session, WORKER, "python", 500, 128, 120));
+        String containerId = sandbox.start(spec(session, WORKER, "python", 120));
         // What a container that removed itself at the end of its lifetime, while its worker was
         // down, leaves behind: the folder on the host, and nothing in Docker.
         docker.removeContainerCmd(containerId).withForce(true).exec();
@@ -367,7 +418,7 @@ class DockerSessionSandboxTests {
         UUID session = UUID.randomUUID();
         started.add(session);
 
-        assertThatThrownBy(() -> sandbox.start(new SessionSpec(session, "../escape", "python", 500, 128, 60)))
+        assertThatThrownBy(() -> sandbox.start(spec(session, "../escape", "python", 60)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> sandbox.removeLeftovers("")).isInstanceOf(IllegalArgumentException.class);
         assertThat(containersOf(session)).isZero();
@@ -575,10 +626,18 @@ class DockerSessionSandboxTests {
         return start(128);
     }
 
+    private static SessionSpec spec(UUID session, String workerId, String environment, int lifetimeSec) {
+        return new SessionSpec(session, workerId, environment, 500, 128, WORKSPACE_MB, PROCESSES, lifetimeSec);
+    }
+
     private UUID start(int memoryMb) throws SandboxException {
+        return start(memoryMb, WORKSPACE_MB, PROCESSES);
+    }
+
+    private UUID start(int memoryMb, int workspaceMb, int processes) throws SandboxException {
         UUID session = UUID.randomUUID();
         started.add(session);
-        sandbox.start(new SessionSpec(session, WORKER, "python", 500, memoryMb, 120));
+        sandbox.start(new SessionSpec(session, WORKER, "python", 500, memoryMb, workspaceMb, processes, 120));
         return session;
     }
 

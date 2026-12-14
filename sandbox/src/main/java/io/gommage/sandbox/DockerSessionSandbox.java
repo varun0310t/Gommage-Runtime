@@ -106,11 +106,14 @@ public final class DockerSessionSandbox implements SessionSandbox {
         String containerId = null;
         try {
             HostFiles.createReadableDir(dir);
-            HostConfig hostConfig = ContainerRestrictions.hostConfig(properties, spec.cpuMillicores(), spec.memoryMb())
+            // The files in /workspace are held in memory, so they get room of their own on top.
+            int memoryMb = spec.memoryMb() + spec.workspaceMb();
+            HostConfig hostConfig = ContainerRestrictions.hostConfig(
+                            properties, spec.cpuMillicores(), memoryMb, spec.processes())
                     .withTmpFs(Map.of(
                             "/tmp", "rw,size=" + properties.tmpfsMb() + "m",
                             // Owned by the container's user, the only one who may write there.
-                            WORKSPACE, "rw,size=" + properties.sessions().workspaceMb() + "m,uid=65534,gid=65534,mode=0755"))
+                            WORKSPACE, "rw,size=" + spec.workspaceMb() + "m,uid=65534,gid=65534,mode=0755"))
                     .withBinds(new Bind(dir.toString(), new Volume(EXEC_DIR), AccessMode.ro))
                     // Without an init process, background processes that end would stay behind as
                     // zombies and use up the process limit.

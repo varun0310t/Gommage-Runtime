@@ -17,7 +17,8 @@ final class ContainerRestrictions {
     }
 
     /** The caller adds the mounts. */
-    static HostConfig hostConfig(SandboxProperties properties, int cpuMillicores, int memoryMb) {
+    static HostConfig hostConfig(
+            SandboxProperties properties, int cpuMillicores, int memoryMb, int pidsLimit) {
         long memoryBytes = memoryMb * 1024L * 1024L;
         return HostConfig.newHostConfig()
                 .withMemory(memoryBytes)
@@ -25,7 +26,7 @@ final class ContainerRestrictions {
                 .withMemorySwap(memoryBytes)
                 // Docker counts CPU in billionths of a core.
                 .withNanoCPUs(cpuMillicores * 1_000_000L)
-                .withPidsLimit((long) properties.pidsLimit())
+                .withPidsLimit((long) pidsLimit)
                 .withUlimits(List.of(
                         new Ulimit("nofile", (long) properties.openFilesLimit(), (long) properties.openFilesLimit())))
                 .withNetworkMode("none")

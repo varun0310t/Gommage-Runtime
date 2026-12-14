@@ -126,8 +126,7 @@ gommage:
     # Must match gommage.worker.max-waiting-execs on the workers. Only used to work out how long
     # an exec may take to answer.
     max-waiting-execs: 4
-    # A worker also refuses a file that does not fit in what is left of /workspace
-    # (gommage.sandbox.sessions.workspace-mb on the workers).
+    # A worker also refuses a file that does not fit in what is left of the session's /workspace.
     max-file-mb: 64
   workers:
     # About three missed heartbeats (gommage.worker.heartbeat-every on the workers). A job only

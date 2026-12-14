@@ -12,9 +12,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param dockerHost when not set, DOCKER_HOST or the current Docker context decides, as for the
  *     docker command
  * @param outputLimitBytes of stdout, and of stderr; the rest is dropped
- * @param pidsLimit processes and threads, against fork bombs
+ * @param pidsLimit processes and threads in a job, against fork bombs. A session has its own.
  * @param tmpfsMb the only place a job can write
- * @param sessions with the same process, open file and /tmp limits as jobs
+ * @param sessions with the same open file and /tmp limits as jobs
  */
 @ConfigurationProperties("gommage.sandbox")
 public record SandboxProperties(
@@ -43,8 +43,7 @@ public record SandboxProperties(
     public record Language(String image, String file, List<String> command) {
     }
 
-    /** @param workspaceMb held in memory, so it counts against the session's memory limit */
-    public record Sessions(Map<String, Environment> environments, @DefaultValue("64") int workspaceMb) {
+    public record Sessions(Map<String, Environment> environments) {
 
         public Sessions {
             environments = environments == null ? Map.of() : Map.copyOf(environments);

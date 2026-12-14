@@ -76,6 +76,9 @@ class WorkerSessionTests {
     private static final String WORKER_ID = "session-test-worker";
     private static final String ANOTHER_WORKER = "another-worker";
     private static final int MAX_SESSIONS = 2;
+    /** Small, so an upload that does not fit is quick to send. */
+    private static final int WORKSPACE_MB = 16;
+    private static final int PROCESSES = 64;
     private static final Duration PATIENCE = Duration.ofSeconds(30);
 
     private static final HttpClient HTTP =
@@ -93,8 +96,6 @@ class WorkerSessionTests {
                 () -> Path.of("build", "test-session-jobs").toAbsolutePath().toString());
         // An environment whose image does not exist, to see what a container that cannot start does.
         registry.add("gommage.sandbox.sessions.environments.broken.image", () -> "gommage-no-such-image");
-        // Small, so an upload that does not fit is quick to send.
-        registry.add("gommage.sandbox.sessions.workspace-mb", () -> 16);
     }
 
     @LocalServerPort
@@ -294,6 +295,14 @@ class WorkerSessionTests {
     }
 
     @Test
+    void aSessionWithNoWorkspaceOrNoProcessesIsRefused() {
+        assertThat(start(place("python", WORKER_ID, 300, 600), 0, PROCESSES).statusCode()).isEqualTo(400);
+        assertThat(start(place("python", WORKER_ID, 300, 600), WORKSPACE_MB, 0).statusCode()).isEqualTo(400);
+
+        assertThat(containersOfThisWorker()).isEmpty();
+    }
+
+    @Test
     void unknownEnvironmentsLanguagesAndSessionsAreRefused() {
         UUID ruby = place("ruby", WORKER_ID, 300, 600);
         assertThat(start(ruby).statusCode()).isEqualTo(400);
@@ -331,7 +340,7 @@ class WorkerSessionTests {
         // A container and an ACTIVE row with nothing in this process holding them: what a killed
         // worker leaves behind.
         UUID mine = place("python", WORKER_ID, 300, 600);
-        String containerId = sessionSandbox.start(new SessionSpec(mine, WORKER_ID, "python", 500, 256, 600));
+        String containerId = sessionSandbox.start(new SessionSpec(mine, WORKER_ID, "python", 500, 256, WORKSPACE_MB, PROCESSES, 600));
         rows.activate(mine, containerId, Instant.now());
         UUID elsewhere = place("python", ANOTHER_WORKER, 300, 600);
 
@@ -402,6 +411,17 @@ class WorkerSessionTests {
         assertThat(upload(id, "b.bin", new byte[10 * 1024 * 1024]).statusCode()).isEqualTo(413);
 
         assertThat(paths(id)).containsExactly("a.bin", "data");
+    }
+
+    @Test
+    void eachSessionTakesUploadsUpToItsOwnWorkspaceSize() {
+        UUID small = place("python", WORKER_ID, 300, 600);
+        assertThat(start(small, 8, PROCESSES).statusCode()).isEqualTo(201);
+        UUID large = place("python", WORKER_ID, 300, 600);
+        assertThat(start(large, 24, PROCESSES).statusCode()).isEqualTo(201);
+
+        assertThat(upload(small, "a.bin", new byte[10 * 1024 * 1024]).statusCode()).isEqualTo(413);
+        assertThat(upload(large, "a.bin", new byte[20 * 1024 * 1024]).statusCode()).isEqualTo(201);
     }
 
     /** As when the API stops an upload that has passed its size limit. */
@@ -513,12 +533,18 @@ class WorkerSessionTests {
     }
 
     private HttpResponse<String> start(UUID id) {
+        return start(id, WORKSPACE_MB, PROCESSES);
+    }
+
+    private HttpResponse<String> start(UUID id, int workspaceMb, int processes) {
         Session row = rows.findById(id).orElseThrow();
         StartSessionRequest request = new StartSessionRequest(
                 id,
                 row.getEnvironment(),
                 row.getCpuMillicores(),
                 row.getMemoryMb(),
+                workspaceMb,
+                processes,
                 row.getIdleTimeoutSec(),
                 row.getMaxLifetimeSec());
         return send(post("/internal/sessions", json.writeValueAsString(request)));
