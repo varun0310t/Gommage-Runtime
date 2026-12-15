@@ -51,6 +51,12 @@ public class SessionController {
                 .body(SessionResponse.from(session));
     }
 
+    /** What a session can be started at, in the order they are configured, and the default. */
+    @GetMapping("/sizes")
+    public SessionSizes sizes() {
+        return sessionService.sizes();
+    }
+
     @GetMapping("/{id}")
     public SessionResponse get(@PathVariable UUID id) {
         return SessionResponse.from(sessionService.get(id));

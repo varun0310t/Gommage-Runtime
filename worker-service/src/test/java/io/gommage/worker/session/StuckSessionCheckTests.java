@@ -72,7 +72,7 @@ class StuckSessionCheckTests {
             unstick.await();
             return true;
         });
-        sessions.start(new StartSessionRequest(UUID.randomUUID(), "python", 500, 256, 600, 600));
+        sessions.start(new StartSessionRequest(UUID.randomUUID(), "python", 500, 256, 16, 64, 600, 600));
         await().atMost(Duration.ofSeconds(10)).until(() -> checks.get() == 1);
 
         Instant seenWhenStuck = lastSeen();

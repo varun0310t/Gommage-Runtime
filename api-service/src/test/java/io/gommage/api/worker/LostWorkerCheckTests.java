@@ -73,7 +73,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfAWorkerThatFellSilentFailsAsWorkerLost() {
-        workers.register("silent", URL, 4, aMinuteAgo);
+        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
         UUID id = runningJob("silent", aMinuteAgo);
 
         check.run();
@@ -101,7 +101,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfALiveWorkerIsLeftAlone() {
-        workers.register("live", URL, 4, Instant.now());
+        workers.register("live", URL, 4, 10_000, Instant.now());
         UUID id = runningJob("live", aMinuteAgo);
 
         check.run();
@@ -123,7 +123,7 @@ class LostWorkerCheckTests {
 
     @Test
     void queuedAndEndedJobsAreLeftAlone() {
-        workers.register("silent", URL, 4, aMinuteAgo);
+        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
         UUID queued = jobs.save(python()).getId();
         UUID succeeded = runningJob("silent", aMinuteAgo);
         assertThat(jobs.finish(succeeded, "silent", JobStatus.SUCCEEDED, null, 0, "hello\n", "", false, 12L, aMinuteAgo))
@@ -141,7 +141,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aResultThatComesAfterTheCheckIsDropped() {
-        workers.register("slow", URL, 4, aMinuteAgo);
+        workers.register("slow", URL, 4, 10_000, aMinuteAgo);
         UUID id = runningJob("slow", aMinuteAgo);
 
         check.run();
@@ -154,8 +154,8 @@ class LostWorkerCheckTests {
 
     @Test
     void theSessionsOfASilentWorkerEndInTheSameRun() {
-        workers.register("silent", URL, 4, aMinuteAgo);
-        UUID session = sessions.save(new Session("python", 500, 512, 600, 3600, "silent")).getId();
+        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
+        UUID session = sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, "silent")).getId();
         UUID job = runningJob("silent", aMinuteAgo);
 
         check.run();

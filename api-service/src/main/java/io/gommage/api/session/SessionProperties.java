@@ -1,11 +1,14 @@
 package io.gommage.api.session;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * @param environments a worker needs a matching entry under gommage.sandbox.sessions.environments
+ * @param sizes in the order they are listed to clients
  * @param maxCodeBytes in UTF-8 bytes
  * @param maxWaitingExecs as set on the workers. Only used to work out how long an exec may take to
  *     answer.
@@ -13,6 +16,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("gommage.sessions")
 public record SessionProperties(
         Map<String, Set<String>> environments,
+        Map<String, Size> sizes,
+        String defaultSize,
         int maxCodeBytes,
         Limits defaultLimits,
         Limits maxLimits,
@@ -20,7 +25,30 @@ public record SessionProperties(
         int maxWaitingExecs,
         int maxFileMb) {
 
-    public record Limits(int cpuMillicores, int memoryMb, int idleTimeoutSec, int maxLifetimeSec) {
+    public SessionProperties {
+        sizes = sizes == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sizes));
+        sizes.forEach((name, size) -> {
+            if (size.cpuMillicores() < 1 || size.memoryMb() < 1 || size.workspaceMb() < 1 || size.processes() < 1) {
+                throw new IllegalArgumentException("gommage.sessions.sizes." + name
+                        + ": cpu-millicores, memory-mb, workspace-mb and processes must all be at least 1");
+            }
+        });
+        if (defaultSize == null || !sizes.containsKey(defaultSize)) {
+            throw new IllegalArgumentException("gommage.sessions.default-size must be one of " + sizes.keySet()
+                    + ", but was: " + defaultSize);
+        }
+    }
+
+    /**
+     * @param cpuMillicores in thousandths of a core
+     * @param memoryMb for the session's programs. /workspace is held in memory too, so a session
+     *     takes memoryMb plus workspaceMb of its worker's memory.
+     * @param processes processes and threads, against fork bombs
+     */
+    public record Size(int cpuMillicores, int memoryMb, int workspaceMb, int processes) {
+    }
+
+    public record Limits(int idleTimeoutSec, int maxLifetimeSec) {
     }
 
     public record ExecTimeout(int defaultSec, int maxSec) {

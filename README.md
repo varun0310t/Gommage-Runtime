@@ -86,9 +86,10 @@ Only files carry over. Each exec is a new process that starts in `/workspace`: t
 
 ```bash
 curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' \
-  -d '{"environment": "python", "limits": {"idleTimeoutSec": 300}}'
-# 201 {"id":"<session id>","status":"ACTIVE","environment":"python",
-#      "limits":{"cpuMillicores":500,"memoryMb":512,"idleTimeoutSec":300,"maxLifetimeSec":3600},
+  -d '{"environment": "python", "size": "medium", "limits": {"idleTimeoutSec": 300}}'
+# 201 {"id":"<session id>","status":"ACTIVE","environment":"python","size":"medium",
+#      "limits":{"cpuMillicores":1000,"memoryMb":1024,"workspaceMb":512,"processes":128,
+#                "idleTimeoutSec":300,"maxLifetimeSec":3600},
 #      "createdAt":"...","expiresAt":"...","lastUsedAt":"...","endedAt":null,"endReason":null}
 
 curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
@@ -113,6 +114,27 @@ curl -X DELETE localhost:8080/api/v1/sessions/<session id>    # 204: ends it and
 - A process an exec starts in the background keeps running after the exec has answered, until the session ends.
 - A session container has the same restrictions as a job's: no network, a read-only filesystem apart from `/workspace` and `/tmp`, an unprivileged user, and limits on memory, CPU, processes and open files.
 
+### Sizes
+
+A session is started at a size, which sets its CPU, the memory for its programs, the room for files in `/workspace`, and how many processes and threads it may run. Any environment can run at any size.
+
+| Size | CPU | Memory | `/workspace` | Processes |
+|---|---|---|---|---|
+| `small`, the default | 0.5 core | 512 MB | 256 MB | 64 |
+| `medium` | 1 core | 1024 MB | 512 MB | 128 |
+| `large` | 2 cores | 2048 MB | 1024 MB | 256 |
+
+```bash
+curl localhost:8080/api/v1/sessions/sizes
+# {"defaultSize":"small","sizes":[{"name":"small","cpuMillicores":500,"memoryMb":512,"workspaceMb":256,"processes":64}, ...]}
+```
+
+- `size` is optional. An unknown size gets 400 with the sizes there are.
+- `/workspace` is held in memory, apart from the programs' memory, so a session's container may use both together: 768 MB for a small one. Files in `/workspace` never take memory from the programs.
+- The sizes are set in the API's `application.yaml`, under `gommage.sessions.sizes`, with `gommage.sessions.default-size`. A session keeps the numbers it started with if the sizes change later.
+- Each worker takes sessions whose memory and `/workspace` add up to at most `gommage.worker.session-memory-mb` (3072 MB by default: one large session, or four small ones), and at most `gommage.worker.max-sessions` of them (8).
+- To run large sessions on Docker Desktop, give Docker more memory under Settings > Resources. Its memory is shared with PostgreSQL, Kafka and the jobs.
+
 ### Files in a session
 
 The files in a session's `/workspace` can be listed, downloaded and uploaded without running code. A path is relative to `/workspace`, such as `data/sales.csv`.
@@ -128,7 +150,7 @@ curl localhost:8080/api/v1/sessions/<session id>/files
 curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png
 ```
 
-- An upload is the raw request body. It creates the file's folders and replaces a file that is already there. It may be at most 64 MB (`gommage.sessions.max-file-mb`), and has to fit in what is left of the session's 64 MB of `/workspace`.
+- An upload is the raw request body. It creates the file's folders and replaces a file that is already there. It may be at most 1024 MB (`gommage.sessions.max-file-mb`), and has to fit in what is left of the session's `/workspace`, whose size comes from the session's size.
 - A download comes as an attachment, with its `Content-Length` and a content type from the file's name.
 - The listing has at most 1,000 entries, with `truncated: true` when there were more. `type` is `FILE`, `FOLDER`, `LINK` or `OTHER`.
 - In the URL, encode characters such as a space, `?`, `#` and `;` in a path, as `%20`, `%3F`, `%23` and `%3B`.
@@ -138,15 +160,15 @@ curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png
 
 ### Limits
 
+CPU, memory, `/workspace` and processes come from the session's [size](#sizes). The rest:
+
 | Setting | Default | Maximum |
 |---|---|---|
-| `limits.cpuMillicores` | 500 | 2000 |
-| `limits.memoryMb`, which also holds the files in `/workspace` (at most 64 MB of them) | 512 | 1024 |
 | `limits.idleTimeoutSec`: the session ends when no exec or file request has come for this long | 600 | 600 |
 | `limits.maxLifetimeSec`: the session ends this long after it was created, busy or not | 3600 | 3600 |
 | An exec's `timeoutSec` | 10 | 60 |
 | An exec's `code` | | 64 KiB |
-| One uploaded file | | 64 MB |
+| One uploaded file | | 1024 MB, and what is left of the session's `/workspace` |
 
 ### How a session ends
 
@@ -161,12 +183,12 @@ A session goes from `STARTING` to `ACTIVE` to `ENDED`. Once it has ended, `endRe
 | `START_FAILED` | Its container could not be started. The create answered 503. |
 | `CRASHED` | Its container stopped by itself. |
 
-The other errors: 400 for a request that breaks a rule, 404 for an unknown session, 409 for a session that is still starting, 429 for too many waiting execs, and 503 when no worker has room for a new session or the session's worker cannot be reached.
+The other errors: 400 for a request that breaks a rule, 404 for an unknown session, 409 for a session that is still starting, 429 for too many waiting execs, and 503 when no worker has room for a session of that size or the session's worker cannot be reached.
 
 ### How a session travels
 
 1. Each worker has an internal HTTP port and a row in the `workers` table with its address. It refreshes the row every 5 seconds.
-2. On create, the API picks the live worker with the fewest sessions that has room for one more (8 per worker by default), stores the session as `STARTING` on it, asks that worker to start the container, and marks the session `ACTIVE`.
+2. On create, the API turns the size into its numbers and picks a worker: of the live ones with a place left and the memory for that size, the one with the most memory left. It stores the session as `STARTING` on it, with the numbers, asks that worker to start the container, and marks the session `ACTIVE`. The worker checks its room again, in case two API instances picked it at once.
 3. An exec goes from the API to that worker over HTTP. The worker writes the code to a file and runs it in the container with `docker exec`.
 4. A file request goes to the worker the same way. The worker reads and writes the file inside the container with `docker exec`, as the container's unprivileged user, so a path can never reach the worker's own files. An upload is first written to a folder on the worker's machine that the container sees read-only, then copied into `/workspace`. `docker cp` cannot be used: `/workspace` is a `tmpfs`, which it does not see.
 5. A session's container runs `sleep` for its lifetime plus a minute and then removes itself, so a worker that dies and never comes back cannot leave a container running for good. A worker that does come back removes its old containers when it starts.
@@ -181,7 +203,9 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 - If the client's connection drops during an exec, the exec still runs but its result is lost. Execs are not stored.
 - A single exec cannot be cancelled. Its time limit, at most 60 seconds, or deleting the session stops it.
 - Sessions do not survive a worker restart. They end as `WORKER_LOST`.
-- Sessions and jobs share a worker's CPU, with nothing scheduling between them.
+- Sessions and jobs share a worker's CPU, with nothing scheduling between them. CPU is not counted when a session is placed: sessions on one worker only get slower when they all work at once.
+- A session can only be started at one of the sizes, not with numbers of its own, and keeps its size until it ends.
+- A worker's `session-memory-mb` is not checked against the memory Docker really has, and jobs are not counted in it. Keep it under what Docker has, less what the jobs and anything else in Docker need.
 - A download cannot be resumed partway (there is no `Range`), and a folder cannot be downloaded in one go.
 - A download that fails partway can only be cut short, because its status has already gone out. `curl` then says it got fewer bytes than it was promised.
 - The file requests run GNU `find`, `stat`, `cp` and a few other tools in the container, so a session's image has to have them, as Debian-based images such as `python:3.14-slim` do. Alpine's BusyBox tools are not enough.
@@ -204,7 +228,7 @@ The agent then has seven tools:
 |---|---|
 | `run_code` | Runs code once in a new sandbox, as `POST /api/v1/jobs` does, and answers when it has ended: `status`, `exitCode`, `stdout` and `stderr`. A run that has not ended after 50 seconds comes back with its `jobId` and its status so far. |
 | `get_job` | A job's status, and its result once it has ended. For a run that `run_code` stopped waiting for. |
-| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, its limits and its `filesUrl`. Every argument is optional: the environment is `python` unless the agent asks for another. |
+| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, its size and limits, and its `filesUrl`. Every argument is optional: the session is a `small` one in `python` unless the agent asks for another size or environment. |
 | `run_in_session` | Runs code in a session's `/workspace`, as an exec does, and answers when it has ended. |
 | `end_session` | Ends a session and removes its container. A session that has already ended stays as it is. |
 | `list_files` | Lists the files in a session's `/workspace`, as `GET /api/v1/sessions/{id}/files` does. |
@@ -217,7 +241,7 @@ run_code {"language": "python", "code": "print(2 + 2)"}
 
 - The tools check their arguments with the same rules and limits as the REST API. A mistake comes back as a tool error with the API's message, such as `Unsupported language 'ruby'. Supported: [python]`, so the agent can fix its call and try again. A program that fails is not a tool error: the answer says `FAILED` and why.
 - A file's bytes do not go through the model unless it should see them. `filesUrl`, such as `http://localhost:8080/api/v1/sessions/<id>/files`, is where the agent downloads and uploads files from its own shell: `curl -o plot.png <filesUrl>/plot.png` and `curl -T sales.csv <filesUrl>/data/sales.csv`.
-- When the agent connects, the server tells it what a sandbox is: no network, the folders it can write to, and the limits. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings.
+- When the agent connects, the server tells it what a sandbox is: no network, the folders it can write to, and the limits. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings, and the list of sizes from `gommage.sessions.sizes`.
 - Every MCP request stands alone, so any API instance can answer it and an API restart loses nothing. A plain JSON-RPC request works without a handshake first:
 
 ```bash

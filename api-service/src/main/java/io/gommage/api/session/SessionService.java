@@ -62,9 +62,9 @@ public class SessionService {
     }
 
     /**
-     * On the live worker with the fewest sessions that has room. Two API instances can both pick a
-     * worker with one place left; the worker then refuses the second, which ends as START_FAILED
-     * and gets 503.
+     * On the live worker with the most memory left, among those with a place and the memory for this
+     * session's size. Two API instances can both pick a worker with room for one; the worker then
+     * refuses the second, which ends as START_FAILED and gets 503.
      */
     public Session create(CreateSessionRequest request) {
         String environment = request.environment();
@@ -72,28 +72,51 @@ public class SessionService {
             throw new InvalidSessionException("Unknown environment '" + environment + "'. Available: "
                     + new TreeSet<>(properties.environments().keySet()));
         }
+        String sizeName = request.size() == null ? properties.defaultSize() : request.size();
+        SessionProperties.Size size = properties.sizes().get(sizeName);
+        if (size == null) {
+            throw new InvalidSessionException(
+                    "Unknown size '" + sizeName + "'. Available: " + properties.sizes().keySet());
+        }
         CreateSessionRequest.Limits asked = request.limits() == null
-                ? new CreateSessionRequest.Limits(null, null, null, null)
+                ? new CreateSessionRequest.Limits(null, null)
                 : request.limits();
         SessionProperties.Limits defaults = properties.defaultLimits();
         SessionProperties.Limits max = properties.maxLimits();
-        int cpuMillicores = limit("limits.cpuMillicores", asked.cpuMillicores(), defaults.cpuMillicores(), max.cpuMillicores());
-        int memoryMb = limit("limits.memoryMb", asked.memoryMb(), defaults.memoryMb(), max.memoryMb());
         int idleTimeoutSec = limit("limits.idleTimeoutSec", asked.idleTimeoutSec(), defaults.idleTimeoutSec(), max.idleTimeoutSec());
         int maxLifetimeSec = limit("limits.maxLifetimeSec", asked.maxLifetimeSec(), defaults.maxLifetimeSec(), max.maxLifetimeSec());
 
-        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter)).stream()
+        // /workspace is held in memory too.
+        int neededMemoryMb = size.memoryMb() + size.workspaceMb();
+        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter), neededMemoryMb).stream()
                 .findFirst()
-                .orElseThrow(() -> new NoWorkerAvailableException(
-                        "No worker has room for another session right now. Try again shortly."));
-        UUID id = sessions.save(new Session(environment, cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec, worker.getId()))
+                .orElseThrow(() -> new NoWorkerAvailableException("No worker has room for a " + sizeName
+                        + " session (" + neededMemoryMb + " MB) right now. Try again shortly."));
+        UUID id = sessions.save(new Session(
+                        environment,
+                        sizeName,
+                        size.cpuMillicores(),
+                        size.memoryMb(),
+                        size.workspaceMb(),
+                        size.processes(),
+                        idleTimeoutSec,
+                        maxLifetimeSec,
+                        worker.getId()))
                 .getId();
 
         String containerId;
         try {
             StartSessionResponse started = workerClient.start(
                     worker.getBaseUrl(),
-                    new StartSessionRequest(id, environment, cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec));
+                    new StartSessionRequest(
+                            id,
+                            environment,
+                            size.cpuMillicores(),
+                            size.memoryMb(),
+                            size.workspaceMb(),
+                            size.processes(),
+                            idleTimeoutSec,
+                            maxLifetimeSec));
             containerId = started == null ? null : started.containerId();
             if (containerId == null) {
                 throw new WorkerCallException(201, "The answer named no container", null, null, null);
@@ -112,6 +135,10 @@ public class SessionService {
             throw new SessionEndedException(id, get(id).getEndReason());
         }
         return get(id);
+    }
+
+    public SessionSizes sizes() {
+        return SessionSizes.of(properties);
     }
 
     @Transactional(readOnly = true)

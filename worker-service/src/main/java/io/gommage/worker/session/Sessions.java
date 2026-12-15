@@ -28,7 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.ContextClosedEvent;
@@ -65,13 +66,13 @@ public class Sessions {
     private final Map<String, Environment> environments;
     private final String workerId;
     private final int maxSessions;
+    private final int sessionMemoryMb;
     private final int maxWaitingExecs;
-    private final long maxUploadBytes;
 
     private final Map<UUID, Held> held = new ConcurrentHashMap<>();
 
     /** Guarded by "this". */
-    private final Set<UUID> starting = new HashSet<>();
+    private final Map<UUID, StartSessionRequest> starting = new HashMap<>();
 
     /** Guarded by "this". */
     private boolean shuttingDown;
@@ -89,9 +90,8 @@ public class Sessions {
         this.environments = sandboxProperties.sessions().environments();
         this.workerId = workerProperties.id();
         this.maxSessions = workerProperties.maxSessions();
+        this.sessionMemoryMb = workerProperties.sessionMemoryMb();
         this.maxWaitingExecs = workerProperties.maxWaitingExecs();
-        // A larger file could never fit in /workspace.
-        this.maxUploadBytes = sandboxProperties.sessions().workspaceMb() * 1024L * 1024L;
     }
 
     // ---- starting ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ public class Sessions {
     public StartSessionResponse start(StartSessionRequest request) {
         validate(request);
         UUID id = request.sessionId();
-        takePlace(id);
+        takePlace(request);
 
         Held session = new Held(request, Instant.now());
         String containerId;
@@ -110,6 +110,8 @@ public class Sessions {
                     request.environment(),
                     request.cpuMillicores(),
                     request.memoryMb(),
+                    request.workspaceMb(),
+                    request.processes(),
                     request.maxLifetimeSec() + CONTAINER_EXTRA_LIFETIME_SEC));
         } catch (SandboxException | RuntimeException e) {
             synchronized (this) {
@@ -146,16 +148,22 @@ public class Sessions {
         }
         if (request.cpuMillicores() < 1
                 || request.memoryMb() < 1
+                || request.workspaceMb() < 1
+                || request.processes() < 1
                 || request.idleTimeoutSec() < 1
                 || request.maxLifetimeSec() < 1) {
-            throw new InvalidSessionRequestException(
-                    "cpuMillicores, memoryMb, idleTimeoutSec and maxLifetimeSec must all be at least 1");
+            throw new InvalidSessionRequestException("cpuMillicores, memoryMb, workspaceMb, processes, "
+                    + "idleTimeoutSec and maxLifetimeSec must all be at least 1");
         }
     }
 
-    /** Counts the session against this worker's room while its container starts. */
-    private synchronized void takePlace(UUID id) {
-        if (held.containsKey(id) || starting.contains(id)) {
+    /**
+     * Counts the session against this worker's room while its container starts. The API checks the
+     * same before it picks a worker, but two API instances can pick this one at once.
+     */
+    private synchronized void takePlace(StartSessionRequest request) {
+        UUID id = request.sessionId();
+        if (held.containsKey(id) || starting.containsKey(id)) {
             throw new AlreadyStartedException(id);
         }
         if (shuttingDown) {
@@ -165,7 +173,19 @@ public class Sessions {
             throw new NoRoomException(
                     "Worker " + workerId + " already holds " + maxSessions + " session(s), as many as it may");
         }
-        starting.add(id);
+        Stream<StartSessionRequest> live = Stream.concat(
+                held.values().stream().map(session -> session.request), starting.values().stream());
+        long usedMb = live.mapToLong(Sessions::memoryOf).sum();
+        if (usedMb + memoryOf(request) > sessionMemoryMb) {
+            throw new NoRoomException("Worker " + workerId + " has " + (sessionMemoryMb - usedMb) + " MB of its "
+                    + sessionMemoryMb + " MB for sessions left, and this session needs " + memoryOf(request) + " MB");
+        }
+        starting.put(id, request);
+    }
+
+    /** /workspace is held in memory too. */
+    private static int memoryOf(StartSessionRequest request) {
+        return request.memoryMb() + request.workspaceMb();
     }
 
     // ---- execs ------------------------------------------------------------------------------
@@ -272,11 +292,11 @@ public class Sessions {
     // ---- files ------------------------------------------------------------------------------
 
     public WorkspaceListing listFiles(UUID id) {
-        return onFiles(id, () -> sandbox.listFiles(id));
+        return onFiles(id, _ -> sandbox.listFiles(id));
     }
 
     public WorkspaceFile fileInfo(UUID id, String path) {
-        return onFiles(id, () -> sandbox.fileInfo(id, path));
+        return onFiles(id, _ -> sandbox.fileInfo(id, path));
     }
 
     /**
@@ -286,14 +306,14 @@ public class Sessions {
      * @throws IOException if the file got shorter since
      */
     public void readFile(UUID id, WorkspaceFile file, OutputStream target) throws IOException {
-        long read = onFiles(id, () -> sandbox.readFile(id, file.path(), new CappedOutputStream(target, file.size())));
+        long read = onFiles(id, _ -> sandbox.readFile(id, file.path(), new CappedOutputStream(target, file.size())));
         if (read < file.size()) {
             throw new IOException(file.path() + " got shorter while it was read");
         }
     }
 
     public WorkspaceFile writeFile(UUID id, String path, InputStream content) {
-        long size = onFiles(id, () -> sandbox.writeFile(id, path, content, maxUploadBytes));
+        long size = onFiles(id, session -> sandbox.writeFile(id, path, content, session.workspaceBytes()));
         return new WorkspaceFile(WorkspacePaths.normalize(path), WorkspaceFile.Type.FILE, size, Instant.now());
     }
 
@@ -308,7 +328,7 @@ public class Sessions {
             if (session.endReason() != null) {
                 throw new SessionEndedException(id, session.endReason());
             }
-            T result = work.run();
+            T result = work.run(session);
             touchRow(id);
             return result;
         } catch (WorkspaceFileNotFoundException e) {
@@ -332,7 +352,7 @@ public class Sessions {
 
     @FunctionalInterface
     private interface FileWork<T> {
-        T run() throws SandboxException;
+        T run(Held session) throws SandboxException;
     }
 
     // ---- ending -----------------------------------------------------------------------------
@@ -503,6 +523,11 @@ public class Sessions {
 
         Instant expiresAt() {
             return createdAt.plusSeconds(request.maxLifetimeSec());
+        }
+
+        /** A larger upload could never fit. */
+        long workspaceBytes() {
+            return request.workspaceMb() * 1024L * 1024L;
         }
 
         Instant idleUntil() {

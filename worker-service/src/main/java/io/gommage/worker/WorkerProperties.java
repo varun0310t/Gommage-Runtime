@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param id the same again after a restart, which is how a worker finds what it had when it died
  * @param url how the API reaches this worker. Null means http://localhost:&lt;its port&gt;.
  * @param maxSessions 0 means none
+ * @param sessionMemoryMb the memory and /workspace of this worker's sessions add up to at most this
  * @param maxWaitingExecs per session, while one runs. One more gets 429.
  */
 @ConfigurationProperties("gommage.worker")
@@ -20,6 +21,7 @@ public record WorkerProperties(
         int concurrency,
         String url,
         @DefaultValue("8") int maxSessions,
+        @DefaultValue("3072") int sessionMemoryMb,
         @DefaultValue("5s") Duration heartbeatEvery,
         @DefaultValue("30s") Duration sessionCheckEvery,
         @DefaultValue("4") int maxWaitingExecs) {
@@ -38,6 +40,10 @@ public record WorkerProperties(
         url = checkedUrl(url);
         if (maxSessions < 0) {
             throw new IllegalArgumentException("gommage.worker.max-sessions must not be negative, but was: " + maxSessions);
+        }
+        if (sessionMemoryMb < 0) {
+            throw new IllegalArgumentException(
+                    "gommage.worker.session-memory-mb must not be negative, but was: " + sessionMemoryMb);
         }
         if (heartbeatEvery == null || heartbeatEvery.isNegative() || heartbeatEvery.isZero()) {
             throw new IllegalArgumentException(

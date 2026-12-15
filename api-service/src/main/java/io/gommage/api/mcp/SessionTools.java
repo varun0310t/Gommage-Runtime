@@ -72,8 +72,8 @@ public class SessionTools {
             description = """
                     Starts a session: a sandbox that keeps running between runs, so the files one \
                     run_in_session writes in /workspace are there for the next. Answers with the \
-                    sessionId, the languages run_in_session takes in it, and its limits. Call \
-                    end_session when done with it.""",
+                    sessionId, the languages run_in_session takes in it, its size and its limits. \
+                    Call end_session when done with it.""",
             annotations = @McpAnnotations(
                     title = "Start a session",
                     readOnlyHint = false,
@@ -84,12 +84,9 @@ public class SessionTools {
             @McpToolParam(required = false, description = "What the session runs, such as python. "
                     + "python if left out")
                     String environment,
-            @McpToolParam(required = false, description = "How much CPU the session may use, in thousandths "
-                    + "of a core: 500 is half a core. The server default if left out")
-                    Integer cpuMillicores,
-            @McpToolParam(required = false, description = "How many MB of memory the session may use. Its "
-                    + "files in /workspace count too. The server default if left out")
-                    Integer memoryMb,
+            @McpToolParam(required = false, description = "How big the session is: one of the sizes the "
+                    + "server's instructions list, such as small. The server's default size if left out")
+                    String size,
             @McpToolParam(required = false, description = "How many seconds the session may go without a run "
                     + "before it ends. The server default if left out")
                     Integer idleTimeoutSec,
@@ -98,7 +95,8 @@ public class SessionTools {
                     Integer maxLifetimeSec) {
         CreateSessionRequest request = new CreateSessionRequest(
                 environment == null ? DEFAULT_ENVIRONMENT : environment,
-                new CreateSessionRequest.Limits(cpuMillicores, memoryMb, idleTimeoutSec, maxLifetimeSec));
+                size,
+                new CreateSessionRequest.Limits(idleTimeoutSec, maxLifetimeSec));
         return results.answer(() -> resultOf(sessionService.create(results.validated(request))));
     }
 

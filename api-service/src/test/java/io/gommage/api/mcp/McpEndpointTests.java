@@ -44,9 +44,15 @@ class McpEndpointTests {
             assertThat(server.serverInfo().version()).isEqualTo("0.1.0");
             assertThat(server.instructions())
                     .contains("isolated sandboxes")
-                    // The limits are filled in from the gommage.jobs settings.
+                    // The limits are filled in from the gommage.jobs and gommage.sessions settings.
                     .contains("up to 60 seconds and 1024 MB")
-                    .contains("uploads one of up to 64 MB")
+                    // The sizes are filled in from gommage.sessions.sizes, in their order.
+                    .contains("The sizes are small (0.5 CPU, 512 MB of memory, 256 MB of /workspace, 64 processes), "
+                            + "medium (1 CPU, 1024 MB of memory, 512 MB of /workspace, 128 processes), "
+                            + "large (2 CPU, 2048 MB of memory, 1024 MB of /workspace, 256 processes).")
+                    .contains("starts a small session unless it asks for another size")
+                    .doesNotContain(McpConfiguration.SIZES)
+                    .contains("uploads one of up to 1024 MB")
                     .doesNotContain("${");
         }
     }

@@ -33,6 +33,9 @@ import org.springframework.test.context.TestPropertySource;
 class SessionRepositoryTests {
 
     private static final String URL = "http://localhost:8081";
+    private static final int SESSION_MEMORY_MB = 10_000;
+    /** A small session's memory and /workspace. */
+    private static final int SMALL_MB = 768;
 
     // PostgreSQL keeps microseconds, so a value read back only equals one cut to that.
     private final Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -51,19 +54,20 @@ class SessionRepositoryTests {
 
     @Test
     void registeringAgainReplacesTheWorkersRow() {
-        workers.register("w1", URL, 4, now.minusSeconds(60));
-        workers.register("w1", "http://localhost:9091", 8, now);
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
+        workers.register("w1", "http://localhost:9091", 8, 4096, now);
 
         Worker worker = workers.findById("w1").orElseThrow();
         assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:9091");
         assertThat(worker.getMaxSessions()).isEqualTo(8);
+        assertThat(worker.getSessionMemoryMb()).isEqualTo(4096);
         assertThat(worker.getStartedAt()).isEqualTo(now);
         assertThat(worker.getLastSeenAt()).isEqualTo(now);
     }
 
     @Test
     void aHeartbeatMovesLastSeenForwardAndTellsWhenTheRowIsMissing() {
-        workers.register("w1", URL, 4, now.minusSeconds(10));
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(10));
 
         assertThat(workers.heartbeat("w1", now)).isEqualTo(1);
         assertThat(workers.findById("w1").orElseThrow().getLastSeenAt()).isEqualTo(now);
@@ -73,10 +77,10 @@ class SessionRepositoryTests {
 
     @Test
     void placementSkipsStaleAndFullWorkersAndPrefersTheLeastBusy() {
-        workers.register("busy", URL, 4, now);
-        workers.register("quiet", URL, 4, now);
-        workers.register("full", URL, 1, now);
-        workers.register("stale", URL, 4, now.minusSeconds(60));
+        workers.register("busy", URL, 4, SESSION_MEMORY_MB, now);
+        workers.register("quiet", URL, 4, SESSION_MEMORY_MB, now);
+        workers.register("full", URL, 1, SESSION_MEMORY_MB, now);
+        workers.register("stale", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
         newSession("busy");
         newSession("busy");
         newSession("quiet");
@@ -85,18 +89,56 @@ class SessionRepositoryTests {
         // An ended session frees its place.
         sessions.end(newSession("quiet").getId(), SessionEndReason.CLOSED, now);
 
-        assertThat(workers.findWithRoom(now.minusSeconds(15)))
-                .extracting(WorkerLoad::getId, WorkerLoad::getBaseUrl, WorkerLoad::getLiveSessions)
-                .containsExactly(tuple("quiet", URL, 1L), tuple("busy", URL, 2L));
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+                .extracting(
+                        WorkerLoad::getId,
+                        WorkerLoad::getBaseUrl,
+                        WorkerLoad::getLiveSessions,
+                        WorkerLoad::getUsedMemoryMb)
+                .containsExactly(tuple("quiet", URL, 1L, 768L), tuple("busy", URL, 2L, 1536L));
+    }
+
+    @Test
+    void placementSkipsWorkersWithoutTheMemoryAndPrefersTheOneWithTheMostLeft() {
+        workers.register("roomy", URL, 8, 4000, now);
+        workers.register("tight", URL, 8, 2000, now);
+        workers.register("used-up", URL, 8, 1000, now);
+        // 1536 MB used and 2464 MB left: more than tight's 2000, though it has more sessions.
+        newSession("roomy");
+        newSession("roomy");
+        // 768 MB used: a place is left, but not the memory for another.
+        newSession("used-up");
+
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+                .extracting(WorkerLoad::getId)
+                .containsExactly("roomy", "tight");
+        // A session that needs 2048 MB fits on roomy only.
+        assertThat(workers.findWithRoom(now.minusSeconds(15), 2048))
+                .extracting(WorkerLoad::getId)
+                .containsExactly("roomy");
     }
 
     @Test
     void aWorkerWithNoSessionsHasRoom() {
-        workers.register("w1", URL, 4, now);
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now);
 
-        assertThat(workers.findWithRoom(now.minusSeconds(15)))
-                .extracting(WorkerLoad::getId, WorkerLoad::getLiveSessions)
-                .containsExactly(tuple("w1", 0L));
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+                .extracting(WorkerLoad::getId, WorkerLoad::getLiveSessions, WorkerLoad::getUsedMemoryMb)
+                .containsExactly(tuple("w1", 0L, 0L));
+    }
+
+    @Test
+    void aSessionKeepsItsSizeAndTheNumbersItStoodFor() {
+        UUID id = sessions.save(new Session("python", "medium", 1000, 1024, 512, 128, 300, 1800, "w1")).getId();
+
+        Session session = reload(id);
+        assertThat(session.getSize()).isEqualTo("medium");
+        assertThat(session.getCpuMillicores()).isEqualTo(1000);
+        assertThat(session.getMemoryMb()).isEqualTo(1024);
+        assertThat(session.getWorkspaceMb()).isEqualTo(512);
+        assertThat(session.getProcesses()).isEqualTo(128);
+        assertThat(session.getIdleTimeoutSec()).isEqualTo(300);
+        assertThat(session.getMaxLifetimeSec()).isEqualTo(1800);
     }
 
     @Test
@@ -167,8 +209,8 @@ class SessionRepositoryTests {
 
     @Test
     void sessionsOnLostWorkersEndAsWorkerLost() {
-        workers.register("alive", URL, 4, now);
-        workers.register("lost", URL, 4, now.minusSeconds(60));
+        workers.register("alive", URL, 4, SESSION_MEMORY_MB, now);
+        workers.register("lost", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
         Session onAlive = newSession("alive");
         Session onLost = newSession("lost");
         sessions.activate(onLost.getId(), "container-1", now.minusSeconds(60));
@@ -187,7 +229,7 @@ class SessionRepositoryTests {
     }
 
     private Session newSession(String workerId) {
-        return sessions.save(new Session("python", 500, 512, 600, 3600, workerId));
+        return sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private Session reload(UUID id) {

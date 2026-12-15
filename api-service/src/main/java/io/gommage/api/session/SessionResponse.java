@@ -6,11 +6,15 @@ import io.gommage.jobstore.Session;
 import java.time.Instant;
 import java.util.UUID;
 
-/** endedAt and endReason are null until the session has ended. expiresAt is when it ends at the latest. */
+/**
+ * endedAt and endReason are null until the session has ended. expiresAt is when it ends at the
+ * latest. size is null for a session from before sizes.
+ */
 public record SessionResponse(
         UUID id,
         SessionStatus status,
         String environment,
+        String size,
         Limits limits,
         Instant createdAt,
         Instant expiresAt,
@@ -18,7 +22,9 @@ public record SessionResponse(
         Instant endedAt,
         SessionEndReason endReason) {
 
-    public record Limits(int cpuMillicores, int memoryMb, int idleTimeoutSec, int maxLifetimeSec) {
+    /** The numbers the session got from its size, and its times. */
+    public record Limits(
+            int cpuMillicores, int memoryMb, int workspaceMb, int processes, int idleTimeoutSec, int maxLifetimeSec) {
     }
 
     static SessionResponse from(Session session) {
@@ -26,9 +32,12 @@ public record SessionResponse(
                 session.getId(),
                 session.getStatus(),
                 session.getEnvironment(),
+                session.getSize(),
                 new Limits(
                         session.getCpuMillicores(),
                         session.getMemoryMb(),
+                        session.getWorkspaceMb(),
+                        session.getProcesses(),
                         session.getIdleTimeoutSec(),
                         session.getMaxLifetimeSec()),
                 session.getCreatedAt(),
