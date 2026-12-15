@@ -89,7 +89,7 @@ class SessionApiTests {
     // ---- creating ---------------------------------------------------------------------------
 
     @Test
-    void createPlacesTheSessionOnTheLiveWorkerWithTheFewestSessions() {
+    void createPlacesTheSessionOnTheLiveWorkerWithTheMostMemoryLeft() {
         FakeWorker busy = worker("busy", 8);
         FakeWorker idle = worker("idle", 8);
         FakeWorker stale = staleWorker("stale");
@@ -150,6 +150,34 @@ class SessionApiTests {
         assertThat(create(PYTHON)).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
         // Only the one already held.
         assertThat(sessions.count()).isEqualTo(1);
+    }
+
+    @Test
+    void aWorkerWithMoreSessionsIsPickedWhenItHasMoreMemoryLeft() {
+        FakeWorker roomy = worker("roomy", 8, 8000);
+        FakeWorker tight = worker("tight", 8, 2000);
+        holdSessionOn("roomy");
+
+        assertThat(create(PYTHON)).hasStatus(HttpStatus.CREATED);
+
+        assertThat(roomy.received()).hasSize(1);
+        assertThat(tight.received()).isEmpty();
+    }
+
+    @Test
+    void withNoWorkerThatHasTheMemoryForTheSizeCreateIs503() {
+        FakeWorker tight = worker("tight", 8, 2000);
+        holdSessionOn("tight");
+
+        // 768 MB are used, and a medium session needs 1536 MB more: a place is left, but not the memory.
+        MvcTestResult result = create("{\"environment\": \"python\", \"size\": \"medium\"}");
+
+        assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(result).bodyJson().extractingPath("$.detail")
+                .isEqualTo("No worker has room for a medium session (1536 MB) right now. Try again shortly.");
+        assertThat(tight.received()).isEmpty();
+        // A small one still fits: 768 MB more makes 1536 of 2000.
+        assertThat(create(PYTHON)).hasStatus(HttpStatus.CREATED);
     }
 
     @Test
@@ -569,20 +597,24 @@ class SessionApiTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    /** With a fresh heartbeat. */
+    /** With a fresh heartbeat, and memory for any number of sessions. */
     private FakeWorker worker(String id, int maxSessions) {
-        return workerSeenAt(id, maxSessions, Instant.now());
+        return worker(id, maxSessions, 100_000);
+    }
+
+    private FakeWorker worker(String id, int maxSessions, int sessionMemoryMb) {
+        return workerSeenAt(id, maxSessions, sessionMemoryMb, Instant.now());
     }
 
     /** Its last heartbeat is a minute old, so it counts as gone. */
     private FakeWorker staleWorker(String id) {
-        return workerSeenAt(id, 8, Instant.now().minusSeconds(60));
+        return workerSeenAt(id, 8, 100_000, Instant.now().minusSeconds(60));
     }
 
-    private FakeWorker workerSeenAt(String id, int maxSessions, Instant lastSeen) {
+    private FakeWorker workerSeenAt(String id, int maxSessions, int sessionMemoryMb, Instant lastSeen) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, lastSeen);
+        workers.register(id, fake.url(), maxSessions, sessionMemoryMb, lastSeen);
         return fake;
     }
 

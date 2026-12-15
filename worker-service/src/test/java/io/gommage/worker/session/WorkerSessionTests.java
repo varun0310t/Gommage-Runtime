@@ -76,6 +76,8 @@ class WorkerSessionTests {
     private static final String WORKER_ID = "session-test-worker";
     private static final String ANOTHER_WORKER = "another-worker";
     private static final int MAX_SESSIONS = 2;
+    /** Room for two sessions as place() makes them, with 256 MB of memory and 16 MB of /workspace. */
+    private static final int SESSION_MEMORY_MB = 600;
     /** Small, so an upload that does not fit is quick to send. */
     private static final int WORKSPACE_MB = 16;
     private static final int PROCESSES = 64;
@@ -88,6 +90,7 @@ class WorkerSessionTests {
     static void settings(DynamicPropertyRegistry registry) {
         registry.add("gommage.worker.id", () -> WORKER_ID);
         registry.add("gommage.worker.max-sessions", () -> MAX_SESSIONS);
+        registry.add("gommage.worker.session-memory-mb", () -> SESSION_MEMORY_MB);
         // Short, so idle and crashed sessions are ended quickly.
         registry.add("gommage.worker.session-check-every", () -> "1s");
         // Inside the project folder: Docker Desktop only mounts folders under the home directory.
@@ -292,6 +295,19 @@ class WorkerSessionTests {
         assertThat(containersOfThisWorker()).hasSize(MAX_SESSIONS);
         // Ending it as START_FAILED is the API's job.
         assertThat(rows.findById(tooMany).orElseThrow().getStatus()).isEqualTo(SessionStatus.STARTING);
+    }
+
+    @Test
+    void aWorkerRefusesASessionItHasNoMemoryLeftFor() {
+        placeAndStart();
+        UUID tooBig = place("python", WORKER_ID, 300, 600);
+
+        // 256 + 100 MB, where 600 - 272 MB are left: a place is left, but not the memory.
+        HttpResponse<String> response = start(tooBig, 100, PROCESSES);
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(response.body()).contains("has 328 MB of its 600 MB for sessions left, and this session needs 356 MB");
+        assertThat(containersOfThisWorker()).hasSize(1);
     }
 
     @Test

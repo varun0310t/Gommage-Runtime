@@ -270,7 +270,7 @@ class McpSessionToolsTests {
         CallToolResult result = call("start_session", Map.of());
 
         assertThat(result.isError()).isTrue();
-        assertThat(text(result)).isEqualTo("No worker has room for another session right now. Try again shortly.");
+        assertThat(text(result)).isEqualTo("No worker has room for a small session (768 MB) right now. Try again shortly.");
         // Only the first one.
         assertThat(sessions.count()).isEqualTo(1);
     }
@@ -483,7 +483,7 @@ class McpSessionToolsTests {
     private FakeWorker worker(String id, int maxSessions) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, Instant.now());
+        workers.register(id, fake.url(), maxSessions, 10_000, Instant.now());
         return fake;
     }
 

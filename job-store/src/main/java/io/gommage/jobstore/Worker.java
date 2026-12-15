@@ -25,6 +25,10 @@ public class Worker {
     @Column(nullable = false)
     private int maxSessions;
 
+    /** The memory and /workspace of its live sessions add up to at most this. */
+    @Column(nullable = false)
+    private int sessionMemoryMb;
+
     @Column(nullable = false)
     private Instant startedAt;
 
@@ -45,6 +49,10 @@ public class Worker {
 
     public int getMaxSessions() {
         return maxSessions;
+    }
+
+    public int getSessionMemoryMb() {
+        return sessionMemoryMb;
     }
 
     public Instant getStartedAt() {

@@ -28,7 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.ContextClosedEvent;
@@ -65,12 +66,13 @@ public class Sessions {
     private final Map<String, Environment> environments;
     private final String workerId;
     private final int maxSessions;
+    private final int sessionMemoryMb;
     private final int maxWaitingExecs;
 
     private final Map<UUID, Held> held = new ConcurrentHashMap<>();
 
     /** Guarded by "this". */
-    private final Set<UUID> starting = new HashSet<>();
+    private final Map<UUID, StartSessionRequest> starting = new HashMap<>();
 
     /** Guarded by "this". */
     private boolean shuttingDown;
@@ -88,6 +90,7 @@ public class Sessions {
         this.environments = sandboxProperties.sessions().environments();
         this.workerId = workerProperties.id();
         this.maxSessions = workerProperties.maxSessions();
+        this.sessionMemoryMb = workerProperties.sessionMemoryMb();
         this.maxWaitingExecs = workerProperties.maxWaitingExecs();
     }
 
@@ -96,7 +99,7 @@ public class Sessions {
     public StartSessionResponse start(StartSessionRequest request) {
         validate(request);
         UUID id = request.sessionId();
-        takePlace(id);
+        takePlace(request);
 
         Held session = new Held(request, Instant.now());
         String containerId;
@@ -154,9 +157,13 @@ public class Sessions {
         }
     }
 
-    /** Counts the session against this worker's room while its container starts. */
-    private synchronized void takePlace(UUID id) {
-        if (held.containsKey(id) || starting.contains(id)) {
+    /**
+     * Counts the session against this worker's room while its container starts. The API checks the
+     * same before it picks a worker, but two API instances can pick this one at once.
+     */
+    private synchronized void takePlace(StartSessionRequest request) {
+        UUID id = request.sessionId();
+        if (held.containsKey(id) || starting.containsKey(id)) {
             throw new AlreadyStartedException(id);
         }
         if (shuttingDown) {
@@ -166,7 +173,19 @@ public class Sessions {
             throw new NoRoomException(
                     "Worker " + workerId + " already holds " + maxSessions + " session(s), as many as it may");
         }
-        starting.add(id);
+        Stream<StartSessionRequest> live = Stream.concat(
+                held.values().stream().map(session -> session.request), starting.values().stream());
+        long usedMb = live.mapToLong(Sessions::memoryOf).sum();
+        if (usedMb + memoryOf(request) > sessionMemoryMb) {
+            throw new NoRoomException("Worker " + workerId + " has " + (sessionMemoryMb - usedMb) + " MB of its "
+                    + sessionMemoryMb + " MB for sessions left, and this session needs " + memoryOf(request) + " MB");
+        }
+        starting.put(id, request);
+    }
+
+    /** /workspace is held in memory too. */
+    private static int memoryOf(StartSessionRequest request) {
+        return request.memoryMb() + request.workspaceMb();
     }
 
     // ---- execs ------------------------------------------------------------------------------

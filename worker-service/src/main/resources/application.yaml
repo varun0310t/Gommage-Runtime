@@ -43,6 +43,10 @@ gommage:
     url: ${GOMMAGE_WORKER_URL:}
     # Each session keeps its memory limit for as long as it lives. 0 means none.
     max-sessions: 8
+    # In MB. The memory and /workspace of this worker's sessions add up to at most this, so keep it
+    # under what Docker has: on Docker Desktop, Settings > Resources, shared with anything else
+    # running there. 3072 holds one large session, or four small ones.
+    session-memory-mb: 3072
     # The API counts a worker as gone after about three missed heartbeats (its
     # gommage.workers.gone-after).
     heartbeat-every: 5s

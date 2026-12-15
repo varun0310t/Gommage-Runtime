@@ -62,9 +62,9 @@ public class SessionService {
     }
 
     /**
-     * On the live worker with the fewest sessions that has room. Two API instances can both pick a
-     * worker with one place left; the worker then refuses the second, which ends as START_FAILED
-     * and gets 503.
+     * On the live worker with the most memory left, among those with a place and the memory for this
+     * session's size. Two API instances can both pick a worker with room for one; the worker then
+     * refuses the second, which ends as START_FAILED and gets 503.
      */
     public Session create(CreateSessionRequest request) {
         String environment = request.environment();
@@ -86,10 +86,12 @@ public class SessionService {
         int idleTimeoutSec = limit("limits.idleTimeoutSec", asked.idleTimeoutSec(), defaults.idleTimeoutSec(), max.idleTimeoutSec());
         int maxLifetimeSec = limit("limits.maxLifetimeSec", asked.maxLifetimeSec(), defaults.maxLifetimeSec(), max.maxLifetimeSec());
 
-        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter)).stream()
+        // /workspace is held in memory too.
+        int neededMemoryMb = size.memoryMb() + size.workspaceMb();
+        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter), neededMemoryMb).stream()
                 .findFirst()
-                .orElseThrow(() -> new NoWorkerAvailableException(
-                        "No worker has room for another session right now. Try again shortly."));
+                .orElseThrow(() -> new NoWorkerAvailableException("No worker has room for a " + sizeName
+                        + " session (" + neededMemoryMb + " MB) right now. Try again shortly."));
         UUID id = sessions.save(new Session(
                         environment,
                         sizeName,

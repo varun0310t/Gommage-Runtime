@@ -38,6 +38,14 @@ class WorkerPropertiesTests {
     }
 
     @Test
+    void noSessionMemoryIsAllowedButLessIsNot() {
+        assertThat(new WorkerProperties("w1", 4, null, 8, 0, FIVE_SECONDS, THIRTY_SECONDS, 4).sessionMemoryMb())
+                .isZero();
+        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, -1, FIVE_SECONDS, THIRTY_SECONDS, 4))
+                .hasMessageContaining("gommage.worker.session-memory-mb");
+    }
+
+    @Test
     void theHeartbeatMustBeLongerThanZero() {
         assertThatThrownBy(() -> properties(null, 8, Duration.ZERO))
                 .hasMessageContaining("gommage.worker.heartbeat-every");
@@ -45,30 +53,30 @@ class WorkerPropertiesTests {
 
     @Test
     void theSessionCheckMustBeLongerThanZero() {
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, Duration.ZERO, 4))
+        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, 3072, FIVE_SECONDS, Duration.ZERO, 4))
                 .hasMessageContaining("gommage.worker.session-check-every");
     }
 
     @Test
     void noWaitingExecsIsAllowedButFewerIsNot() {
-        assertThat(new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 0).maxWaitingExecs())
+        assertThat(new WorkerProperties("w1", 4, null, 8, 3072, FIVE_SECONDS, THIRTY_SECONDS, 0).maxWaitingExecs())
                 .isZero();
-        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, -1))
+        assertThatThrownBy(() -> new WorkerProperties("w1", 4, null, 8, 3072, FIVE_SECONDS, THIRTY_SECONDS, -1))
                 .hasMessageContaining("gommage.worker.max-waiting-execs");
     }
 
     @Test
     void anIdThatIsNotAPlainNameIsRefused() {
         for (String id : new String[] {"../w1", "w1/x", ".hidden", "w 1", "w".repeat(65)}) {
-            assertThatThrownBy(() -> new WorkerProperties(id, 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 4))
+            assertThatThrownBy(() -> new WorkerProperties(id, 4, null, 8, 3072, FIVE_SECONDS, THIRTY_SECONDS, 4))
                     .as(id)
                     .hasMessageContaining("gommage.worker.id");
         }
-        assertThat(new WorkerProperties("worker-2.eu_1", 4, null, 8, FIVE_SECONDS, THIRTY_SECONDS, 4).id())
+        assertThat(new WorkerProperties("worker-2.eu_1", 4, null, 8, 3072, FIVE_SECONDS, THIRTY_SECONDS, 4).id())
                 .isEqualTo("worker-2.eu_1");
     }
 
     private static WorkerProperties properties(String url, int maxSessions, Duration heartbeatEvery) {
-        return new WorkerProperties("w1", 4, url, maxSessions, heartbeatEvery, THIRTY_SECONDS, 4);
+        return new WorkerProperties("w1", 4, url, maxSessions, 3072, heartbeatEvery, THIRTY_SECONDS, 4);
     }
 }

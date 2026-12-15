@@ -75,13 +75,15 @@ public class WorkerRegistration {
 
     private void register() {
         try {
-            workers.register(properties.id(), url, properties.maxSessions(), Instant.now());
+            workers.register(
+                    properties.id(), url, properties.maxSessions(), properties.sessionMemoryMb(), Instant.now());
             registered = true;
             log.info(
-                    "Worker {} registered at {} with room for {} session(s)",
+                    "Worker {} registered at {} with room for {} session(s) and {} MB",
                     properties.id(),
                     url,
-                    properties.maxSessions());
+                    properties.maxSessions(),
+                    properties.sessionMemoryMb());
         } catch (RuntimeException e) {
             log.warn("Could not register worker {}. The next heartbeat tries again", properties.id(), e);
         }
