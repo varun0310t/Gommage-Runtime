@@ -43,8 +43,9 @@ spring:
         protocol: stateless
         name: gommage
         version: 0.1.0
-        # The numbers come from the settings below, so they always match the real limits. Keep the
-        # text in step with the tools in io.gommage.api.mcp.
+        # The numbers come from the settings below, so they always match the real limits.
+        # McpConfiguration fills in {sizes} from gommage.sessions.sizes, a list that ${...} cannot
+        # write out. Keep the text in step with the tools in io.gommage.api.mcp.
         instructions: >-
           Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
           filesystem apart from /tmp (and /workspace in a session), and limits on memory, CPU and
@@ -60,10 +61,11 @@ spring:
           To keep files between runs, use a session. start_session starts one, run_in_session runs
           code in its /workspace folder, where the files of earlier runs are, and end_session ends
           it. A run in a session gets ${gommage.sessions.exec-timeout.default-sec} seconds unless it
-          asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. The size
-          start_session asks for sets the session's CPU, memory, room in /workspace and processes:
-          ${gommage.sessions.default-size} unless it asks for another. Unless start_session asks
-          otherwise, a session ends by itself after
+          asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. A
+          session's size sets its CPU, the memory for its programs, the room for files in
+          /workspace apart from that memory, and how many processes it may run. The sizes are
+          {sizes}. start_session starts a ${gommage.sessions.default-size} session unless it asks
+          for another size. Unless start_session asks otherwise, a session ends by itself after
           ${gommage.sessions.default-limits.idle-timeout-sec} seconds without a run, or
           ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it started, and its
           files go with it. Call end_session when done, so its place on the worker is freed.

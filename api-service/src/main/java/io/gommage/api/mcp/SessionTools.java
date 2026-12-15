@@ -72,8 +72,8 @@ public class SessionTools {
             description = """
                     Starts a session: a sandbox that keeps running between runs, so the files one \
                     run_in_session writes in /workspace are there for the next. Answers with the \
-                    sessionId, the languages run_in_session takes in it, and its limits. Call \
-                    end_session when done with it.""",
+                    sessionId, the languages run_in_session takes in it, its size and its limits. \
+                    Call end_session when done with it.""",
             annotations = @McpAnnotations(
                     title = "Start a session",
                     readOnlyHint = false,
@@ -84,8 +84,8 @@ public class SessionTools {
             @McpToolParam(required = false, description = "What the session runs, such as python. "
                     + "python if left out")
                     String environment,
-            @McpToolParam(required = false, description = "How big the session is: its CPU, memory, room in "
-                    + "/workspace and processes, such as small. The server's default size if left out")
+            @McpToolParam(required = false, description = "How big the session is: one of the sizes the "
+                    + "server's instructions list, such as small. The server's default size if left out")
                     String size,
             @McpToolParam(required = false, description = "How many seconds the session may go without a run "
                     + "before it ends. The server default if left out")
