@@ -107,10 +107,12 @@ gommage:
       memory-mb: 1024
       timeout-sec: 60
   sessions:
-    # Each with its exec languages. A worker needs a matching entry under
-    # gommage.sandbox.sessions.environments.
+    # Each with its exec languages and what its sessions may reach: network off (the default),
+    # allowlist (only allowed-hosts, such as pypi.org or *.example.com) or public. A worker needs a
+    # matching entry under gommage.sandbox.sessions.environments.
     environments:
-      python: [python, shell]
+      python:
+        languages: [python, shell]
     # What a session can be started at, in any environment. memory-mb is for its programs.
     # /workspace is held in memory too, so a session takes memory-mb plus workspace-mb of its
     # worker's memory.

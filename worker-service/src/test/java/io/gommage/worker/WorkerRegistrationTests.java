@@ -3,6 +3,7 @@ package io.gommage.worker;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.jobstore.Worker;
 import io.gommage.jobstore.WorkerRepository;
 import java.net.URI;
@@ -51,6 +52,8 @@ class WorkerRegistrationTests {
 
         assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:" + port);
         assertThat(worker.getMaxSessions()).isEqualTo(8);
+        // Sessions have no network yet, so the API sends this worker none that needs one.
+        assertThat(worker.getMaxNetwork()).isEqualTo(NetworkLevel.OFF);
     }
 
     @Test

@@ -2,8 +2,10 @@ package io.gommage.worker.session;
 
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
+import io.gommage.common.session.AllowedHosts;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.StartSessionRequest;
 import io.gommage.common.session.StartSessionResponse;
@@ -98,6 +100,7 @@ public class Sessions {
 
     public StartSessionResponse start(StartSessionRequest request) {
         validate(request);
+        checkNetwork(request);
         UUID id = request.sessionId();
         takePlace(request);
 
@@ -154,6 +157,19 @@ public class Sessions {
                 || request.maxLifetimeSec() < 1) {
             throw new InvalidSessionRequestException("cpuMillicores, memoryMb, workspaceMb, processes, "
                     + "idleTimeoutSec and maxLifetimeSec must all be at least 1");
+        }
+        try {
+            AllowedHosts.checked(request.network(), request.allowedHosts());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidSessionRequestException(e.getMessage());
+        }
+    }
+
+    /** The API places a networked session only on a worker that registered as giving its level. */
+    private void checkNetwork(StartSessionRequest request) {
+        if (request.network() != NetworkLevel.OFF) {
+            throw new NetworkUnavailableException(
+                    "Worker " + workerId + " cannot give sessions " + request.network() + " network access");
         }
     }
 

@@ -3,6 +3,7 @@ package io.gommage.api.session;
 import io.gommage.api.worker.WorkersProperties;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.InvalidWorkspacePathException;
@@ -20,6 +21,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -62,16 +64,20 @@ public class SessionService {
     }
 
     /**
-     * On the live worker with the most memory left, among those with a place and the memory for this
-     * session's size. Two API instances can both pick a worker with room for one; the worker then
-     * refuses the second, which ends as START_FAILED and gets 503.
+     * On the live worker with the most memory left, among those that give the environment's network
+     * and have a place and the memory for this session's size. Two API instances can both pick a
+     * worker with room for one; the worker then refuses the second, which ends as START_FAILED and
+     * gets 503.
      */
     public Session create(CreateSessionRequest request) {
         String environment = request.environment();
-        if (!properties.environments().containsKey(environment)) {
+        SessionProperties.Environment settings = properties.environments().get(environment);
+        if (settings == null) {
             throw new InvalidSessionException("Unknown environment '" + environment + "'. Available: "
                     + new TreeSet<>(properties.environments().keySet()));
         }
+        NetworkLevel network = settings.network();
+        List<String> allowedHosts = settings.allowedHosts();
         String sizeName = request.size() == null ? properties.defaultSize() : request.size();
         SessionProperties.Size size = properties.sizes().get(sizeName);
         if (size == null) {
@@ -88,12 +94,14 @@ public class SessionService {
 
         // /workspace is held in memory too.
         int neededMemoryMb = size.memoryMb() + size.workspaceMb();
-        WorkerLoad worker = workers.findWithRoom(Instant.now().minus(workerGoneAfter), neededMemoryMb).stream()
+        Instant seenSince = Instant.now().minus(workerGoneAfter);
+        WorkerLoad worker = workers.findWithRoom(seenSince, neededMemoryMb, network.orWider()).stream()
                 .findFirst()
-                .orElseThrow(() -> new NoWorkerAvailableException("No worker has room for a " + sizeName
-                        + " session (" + neededMemoryMb + " MB) right now. Try again shortly."));
+                .orElseThrow(() -> noWorkerFor(environment, network, sizeName, neededMemoryMb, seenSince));
         UUID id = sessions.save(new Session(
                         environment,
+                        network,
+                        allowedHosts,
                         sizeName,
                         size.cpuMillicores(),
                         size.memoryMb(),
@@ -111,6 +119,8 @@ public class SessionService {
                     new StartSessionRequest(
                             id,
                             environment,
+                            network,
+                            allowedHosts,
                             size.cpuMillicores(),
                             size.memoryMb(),
                             size.workspaceMb(),
@@ -137,8 +147,23 @@ public class SessionService {
         return get(id);
     }
 
+    /** Full workers mean waiting. No live worker that gives the network at all means one must be set up. */
+    private NoWorkerAvailableException noWorkerFor(
+            String environment, NetworkLevel network, String sizeName, int neededMemoryMb, Instant seenSince) {
+        if (network != NetworkLevel.OFF && !workers.existsByLastSeenAtAfterAndMaxNetworkIn(seenSince, network.orWider())) {
+            return new NoWorkerAvailableException("No worker can give a " + environment
+                    + " session network access right now. Try again shortly.");
+        }
+        return new NoWorkerAvailableException("No worker has room for a " + sizeName
+                + " session (" + neededMemoryMb + " MB) right now. Try again shortly.");
+    }
+
     public SessionSizes sizes() {
         return SessionSizes.of(properties);
+    }
+
+    public List<SessionEnvironment> environments() {
+        return SessionEnvironment.of(properties);
     }
 
     @Transactional(readOnly = true)
@@ -150,7 +175,8 @@ public class SessionService {
     public ExecResult exec(UUID id, SessionExecRequest request) {
         Session session = get(id);
         checkActive(session);
-        Set<String> languages = properties.environments().getOrDefault(session.getEnvironment(), Set.of());
+        SessionProperties.Environment environment = properties.environments().get(session.getEnvironment());
+        Set<String> languages = environment == null ? Set.of() : environment.languages();
         if (!languages.contains(request.language())) {
             throw new InvalidSessionException("Session " + id + " cannot run '" + request.language() + "'. It can run: "
                     + new TreeSet<>(languages));

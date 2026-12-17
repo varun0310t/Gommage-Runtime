@@ -4,6 +4,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.StartSessionRequest;
 import io.gommage.jobstore.Worker;
 import io.gommage.jobstore.WorkerRepository;
@@ -12,6 +13,7 @@ import io.gommage.worker.TestcontainersConfiguration;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,7 +74,8 @@ class StuckSessionCheckTests {
             unstick.await();
             return true;
         });
-        sessions.start(new StartSessionRequest(UUID.randomUUID(), "python", 500, 256, 16, 64, 600, 600));
+        sessions.start(new StartSessionRequest(
+                UUID.randomUUID(), "python", NetworkLevel.OFF, List.of(), 500, 256, 16, 64, 600, 600));
         await().atMost(Duration.ofSeconds(10)).until(() -> checks.get() == 1);
 
         Instant seenWhenStuck = lastSeen();

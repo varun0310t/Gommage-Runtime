@@ -13,6 +13,7 @@ import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.session.ExecRequest;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.jobstore.SessionRepository;
@@ -175,6 +176,8 @@ class McpSessionToolsTests {
         assertThat(session)
                 .containsEntry("status", "ACTIVE")
                 .containsEntry("environment", "python")
+                .containsEntry("network", "OFF")
+                .containsEntry("allowedHosts", List.of())
                 .containsEntry("size", "small")
                 .containsEntry("cpuMillicores", 500)
                 .containsEntry("memoryMb", 512)
@@ -483,7 +486,7 @@ class McpSessionToolsTests {
     private FakeWorker worker(String id, int maxSessions) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, 10_000, Instant.now());
+        workers.register(id, fake.url(), maxSessions, 10_000, NetworkLevel.OFF, Instant.now());
         return fake;
     }
 

@@ -85,9 +85,13 @@ A job runs one piece of code in a new container that is removed afterwards. A se
 Only files carry over. Each exec is a new process that starts in `/workspace`: the files it writes there are there for the next exec, but its variables are gone when it ends.
 
 ```bash
+curl localhost:8080/api/v1/sessions/environments
+# [{"name":"python","languages":["python","shell"],"network":"OFF","allowedHosts":[]}]
+
 curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' \
   -d '{"environment": "python", "size": "medium", "limits": {"idleTimeoutSec": 300}}'
-# 201 {"id":"<session id>","status":"ACTIVE","environment":"python","size":"medium",
+# 201 {"id":"<session id>","status":"ACTIVE","environment":"python","network":"OFF","allowedHosts":[],
+#      "size":"medium",
 #      "limits":{"cpuMillicores":1000,"memoryMb":1024,"workspaceMb":512,"processes":128,
 #                "idleTimeoutSec":300,"maxLifetimeSec":3600},
 #      "createdAt":"...","expiresAt":"...","lastUsedAt":"...","endedAt":null,"endReason":null}

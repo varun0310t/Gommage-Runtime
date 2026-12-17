@@ -1,7 +1,10 @@
 package io.gommage.jobstore;
 
+import io.gommage.common.session.NetworkLevel;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
@@ -29,6 +32,11 @@ public class Worker {
     @Column(nullable = false)
     private int sessionMemoryMb;
 
+    /** The most network access it can give a session. */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private NetworkLevel maxNetwork;
+
     @Column(nullable = false)
     private Instant startedAt;
 
@@ -53,6 +61,10 @@ public class Worker {
 
     public int getSessionMemoryMb() {
         return sessionMemoryMb;
+    }
+
+    public NetworkLevel getMaxNetwork() {
+        return maxNetwork;
     }
 
     public Instant getStartedAt() {

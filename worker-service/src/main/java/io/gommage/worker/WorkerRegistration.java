@@ -1,5 +1,6 @@
 package io.gommage.worker;
 
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.jobstore.WorkerRepository;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -21,6 +22,9 @@ import org.springframework.stereotype.Component;
 public class WorkerRegistration {
 
     private static final Logger log = LoggerFactory.getLogger(WorkerRegistration.class);
+
+    /** No sandbox network yet: sessions run with none, as they always have. */
+    static final NetworkLevel MAX_NETWORK = NetworkLevel.OFF;
 
     private final WorkerRepository workers;
     private final WorkerProperties properties;
@@ -76,14 +80,20 @@ public class WorkerRegistration {
     private void register() {
         try {
             workers.register(
-                    properties.id(), url, properties.maxSessions(), properties.sessionMemoryMb(), Instant.now());
-            registered = true;
-            log.info(
-                    "Worker {} registered at {} with room for {} session(s) and {} MB",
                     properties.id(),
                     url,
                     properties.maxSessions(),
-                    properties.sessionMemoryMb());
+                    properties.sessionMemoryMb(),
+                    MAX_NETWORK,
+                    Instant.now());
+            registered = true;
+            log.info(
+                    "Worker {} registered at {} with room for {} session(s) and {} MB, network access {}",
+                    properties.id(),
+                    url,
+                    properties.maxSessions(),
+                    properties.sessionMemoryMb(),
+                    MAX_NETWORK);
         } catch (RuntimeException e) {
             log.warn("Could not register worker {}. The next heartbeat tries again", properties.id(), e);
         }

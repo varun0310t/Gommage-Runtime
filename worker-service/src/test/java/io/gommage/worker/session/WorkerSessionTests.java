@@ -10,6 +10,7 @@ import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.StartSessionRequest;
@@ -319,6 +320,38 @@ class WorkerSessionTests {
     }
 
     @Test
+    void aNetworkedSessionGets503UntilThisWorkerCanGiveNetworkAccess() {
+        HttpResponse<String> response =
+                start(place("python", WORKER_ID, 300, 600), NetworkLevel.ALLOWLIST, List.of("pypi.org"));
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(JsonPath.<String>read(response.body(), "$.detail"))
+                .isEqualTo("Worker " + WORKER_ID + " cannot give sessions ALLOWLIST network access");
+        assertThat(start(place("python", WORKER_ID, 300, 600), NetworkLevel.PUBLIC, List.of()).statusCode())
+                .isEqualTo(503);
+        assertThat(containersOfThisWorker()).isEmpty();
+    }
+
+    @Test
+    void allowedHostsThatBreakTheRulesAreRefusedWithTheRule() {
+        HttpResponse<String> withUrl =
+                start(place("python", WORKER_ID, 300, 600), NetworkLevel.ALLOWLIST, List.of("https://pypi.org"));
+        HttpResponse<String> withNone =
+                start(place("python", WORKER_ID, 300, 600), NetworkLevel.ALLOWLIST, List.of());
+        HttpResponse<String> offWithHosts =
+                start(place("python", WORKER_ID, 300, 600), NetworkLevel.OFF, List.of("pypi.org"));
+
+        assertThat(withUrl.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(withUrl.body(), "$.detail"))
+                .isEqualTo("'https://pypi.org' must be a bare hostname such as pypi.org, without a scheme, port or path");
+        assertThat(withNone.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(withNone.body(), "$.detail"))
+                .isEqualTo("an ALLOWLIST network needs at least one allowed host");
+        assertThat(offWithHosts.statusCode()).isEqualTo(400);
+        assertThat(containersOfThisWorker()).isEmpty();
+    }
+
+    @Test
     void unknownEnvironmentsLanguagesAndSessionsAreRefused() {
         UUID ruby = place("ruby", WORKER_ID, 300, 600);
         assertThat(start(ruby).statusCode()).isEqualTo(400);
@@ -529,7 +562,17 @@ class WorkerSessionTests {
     /** As the API does: STARTING on the given worker. */
     private UUID place(String environment, String workerId, int idleTimeoutSec, int maxLifetimeSec) {
         Session row = new Session(
-                environment, "small", 500, 256, WORKSPACE_MB, PROCESSES, idleTimeoutSec, maxLifetimeSec, workerId);
+                environment,
+                NetworkLevel.OFF,
+                List.of(),
+                "small",
+                500,
+                256,
+                WORKSPACE_MB,
+                PROCESSES,
+                idleTimeoutSec,
+                maxLifetimeSec,
+                workerId);
         UUID id = rows.save(row).getId();
         placed.add(id);
         return id;
@@ -557,9 +600,22 @@ class WorkerSessionTests {
 
     private HttpResponse<String> start(UUID id, int workspaceMb, int processes) {
         Session row = rows.findById(id).orElseThrow();
+        return start(id, row.getNetwork(), row.getAllowedHosts(), workspaceMb, processes);
+    }
+
+    private HttpResponse<String> start(UUID id, NetworkLevel network, List<String> allowedHosts) {
+        Session row = rows.findById(id).orElseThrow();
+        return start(id, network, allowedHosts, row.getWorkspaceMb(), row.getProcesses());
+    }
+
+    private HttpResponse<String> start(
+            UUID id, NetworkLevel network, List<String> allowedHosts, int workspaceMb, int processes) {
+        Session row = rows.findById(id).orElseThrow();
         StartSessionRequest request = new StartSessionRequest(
                 id,
                 row.getEnvironment(),
+                network,
+                allowedHosts,
                 row.getCpuMillicores(),
                 row.getMemoryMb(),
                 workspaceMb,

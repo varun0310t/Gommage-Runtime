@@ -3,8 +3,11 @@ package io.gommage.api.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.gommage.api.session.SessionProperties.Environment;
 import io.gommage.api.session.SessionProperties.Size;
+import io.gommage.common.session.NetworkLevel;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -41,9 +44,49 @@ class SessionPropertiesTests {
                 .hasMessageStartingWith("gommage.sessions.sizes.broken: ");
     }
 
+    @Test
+    void anEnvironmentHasNoNetworkUnlessItSaysSo() {
+        SessionProperties properties = withEnvironment(new Environment(Set.of("python"), null, null));
+
+        assertThat(properties.environments().get("env").network()).isEqualTo(NetworkLevel.OFF);
+        assertThat(properties.environments().get("env").allowedHosts()).isEmpty();
+    }
+
+    @Test
+    void anAllowlistEnvironmentKeepsItsHostsCheckedAndInLowerCase() {
+        SessionProperties properties = withEnvironment(
+                new Environment(Set.of("python"), NetworkLevel.ALLOWLIST, List.of("PyPI.org", "*.pythonhosted.org")));
+
+        assertThat(properties.environments().get("env").allowedHosts()).containsExactly("pypi.org", "*.pythonhosted.org");
+    }
+
+    @Test
+    void anEnvironmentWhoseHostsBreakTheRulesStopsStartupNamingIt() {
+        assertThatThrownBy(() -> withEnvironment(new Environment(Set.of("python"), NetworkLevel.ALLOWLIST, List.of())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("gommage.sessions.environments.env: an ALLOWLIST network needs at least one allowed host");
+        assertThatThrownBy(() -> withEnvironment(
+                        new Environment(Set.of("python"), NetworkLevel.PUBLIC, List.of("pypi.org"))))
+                .hasMessage(
+                        "gommage.sessions.environments.env: allowed hosts are only for an ALLOWLIST network, not PUBLIC");
+        assertThatThrownBy(() -> withEnvironment(
+                        new Environment(Set.of("python"), NetworkLevel.ALLOWLIST, List.of("pypi.org:443"))))
+                .hasMessage("gommage.sessions.environments.env: 'pypi.org:443' must be a bare hostname such as "
+                        + "pypi.org, without a scheme, port or path");
+    }
+
+    private static SessionProperties withEnvironment(Environment environment) {
+        return properties(Map.of("env", environment), Map.of("small", SMALL), "small");
+    }
+
     private static SessionProperties properties(Map<String, Size> sizes, String defaultSize) {
+        return properties(Map.of("python", new Environment(Set.of("python"), null, null)), sizes, defaultSize);
+    }
+
+    private static SessionProperties properties(
+            Map<String, Environment> environments, Map<String, Size> sizes, String defaultSize) {
         return new SessionProperties(
-                Map.of("python", Set.of("python")),
+                environments,
                 sizes,
                 defaultSize,
                 65536,

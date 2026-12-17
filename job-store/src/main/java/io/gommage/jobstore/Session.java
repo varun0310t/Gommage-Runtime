@@ -1,5 +1,6 @@
 package io.gommage.jobstore;
 
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import jakarta.persistence.Column;
@@ -11,7 +12,10 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /** No setters: after STARTING, every change is an update query in {@link SessionRepository}. */
 @Entity
@@ -33,6 +37,16 @@ public class Session {
     /** Such as "python": an image and the languages it runs. */
     @Column(nullable = false)
     private String environment;
+
+    /** Copied from its environment when it started. */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private NetworkLevel network;
+
+    /** Only for an ALLOWLIST network. */
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(nullable = false, columnDefinition = "text[]")
+    private List<String> allowedHosts;
 
     /** Such as "small". The numbers it stood for are kept below. Null for sessions from before sizes. */
     private String size;
@@ -77,6 +91,8 @@ public class Session {
 
     public Session(
             String environment,
+            NetworkLevel network,
+            List<String> allowedHosts,
             String size,
             int cpuMillicores,
             int memoryMb,
@@ -87,6 +103,8 @@ public class Session {
             String workerId) {
         this.status = SessionStatus.STARTING;
         this.environment = environment;
+        this.network = network;
+        this.allowedHosts = List.copyOf(allowedHosts);
         this.size = size;
         this.cpuMillicores = cpuMillicores;
         this.memoryMb = memoryMb;
@@ -116,6 +134,14 @@ public class Session {
 
     public String getEnvironment() {
         return environment;
+    }
+
+    public NetworkLevel getNetwork() {
+        return network;
+    }
+
+    public List<String> getAllowedHosts() {
+        return allowedHosts;
     }
 
     public String getSize() {

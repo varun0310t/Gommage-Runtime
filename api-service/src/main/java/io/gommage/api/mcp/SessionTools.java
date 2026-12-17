@@ -204,7 +204,8 @@ public class SessionTools {
     }
 
     private SessionResult resultOf(Session session) {
-        Set<String> languages = properties.environments().getOrDefault(session.getEnvironment(), Set.of());
+        SessionProperties.Environment environment = properties.environments().get(session.getEnvironment());
+        Set<String> languages = environment == null ? Set.of() : environment.languages();
         return SessionResult.of(session, new TreeSet<>(languages), filesUrl(session.getId()));
     }
 

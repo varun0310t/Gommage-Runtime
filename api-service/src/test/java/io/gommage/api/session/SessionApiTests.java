@@ -11,6 +11,7 @@ import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.session.ExecRequest;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.StartSessionRequest;
@@ -46,16 +47,27 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Sessions are placed on {@link FakeWorker}s. The lost-worker check runs every second here, so a
- * test can wait for it. An upload may be at most 1 MB.
+ * test can wait for it. An upload may be at most 1 MB. Besides python, with no network, there is
+ * python-pip with an allowlist and web with the public internet.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
-@TestPropertySource(properties = {"gommage.workers.lost-check-every=1s", "gommage.sessions.max-file-mb=1"})
+@TestPropertySource(properties = {
+    "gommage.workers.lost-check-every=1s",
+    "gommage.sessions.max-file-mb=1",
+    "gommage.sessions.environments.python-pip.languages=python,shell",
+    "gommage.sessions.environments.python-pip.network=allowlist",
+    "gommage.sessions.environments.python-pip.allowed-hosts=PyPI.org,files.pythonhosted.org",
+    "gommage.sessions.environments.web.languages=python",
+    "gommage.sessions.environments.web.network=public",
+})
 class SessionApiTests {
 
     private static final String SESSIONS = "/api/v1/sessions";
     private static final String PYTHON = "{\"environment\": \"python\"}";
+    private static final String PYTHON_PIP = "{\"environment\": \"python-pip\"}";
+    private static final List<String> PIP_HOSTS = List.of("pypi.org", "files.pythonhosted.org");
     private static final String SHELL = "{\"language\": \"shell\", \"code\": \"ls\"}";
 
     @Autowired
@@ -114,7 +126,9 @@ class SessionApiTests {
         assertThat(full.received()).isEmpty();
         assertThat(idle.received()).hasSize(1);
         assertThat(idle.received().getFirst().path()).isEqualTo("/internal/sessions");
-        assertSameJson(idle.received().getFirst().body(), new StartSessionRequest(id, "python", 500, 512, 256, 64, 600, 3600));
+        assertSameJson(
+                idle.received().getFirst().body(),
+                new StartSessionRequest(id, "python", NetworkLevel.OFF, List.of(), 500, 512, 256, 64, 600, 3600));
     }
 
     @Test
@@ -128,13 +142,16 @@ class SessionApiTests {
         String body = bodyOf(result);
         assertThat((String) JsonPath.read(body, "$.status")).isEqualTo("ACTIVE");
         assertThat((String) JsonPath.read(body, "$.environment")).isEqualTo("python");
+        assertThat((String) JsonPath.read(body, "$.network")).isEqualTo("OFF");
+        assertThat((List<?>) JsonPath.read(body, "$.allowedHosts")).isEmpty();
         assertThat((String) JsonPath.read(body, "$.size")).isEqualTo("medium");
         assertThat(json.readTree(body).get("limits")).isEqualTo(json.readTree("""
                 {"cpuMillicores": 1000, "memoryMb": 1024, "workspaceMb": 512, "processes": 128,
                  "idleTimeoutSec": 60, "maxLifetimeSec": 3600}"""));
         assertSameJson(
                 fake.received().getFirst().body(),
-                new StartSessionRequest(idOf(result), "python", 1000, 1024, 512, 128, 60, 3600));
+                new StartSessionRequest(
+                        idOf(result), "python", NetworkLevel.OFF, List.of(), 1000, 1024, 512, 128, 60, 3600));
         Instant createdAt = Instant.parse(JsonPath.read(body, "$.createdAt"));
         assertThat(Instant.parse(JsonPath.<String>read(body, "$.expiresAt"))).isEqualTo(createdAt.plusSeconds(3600));
         assertThat((Object) JsonPath.read(body, "$.lastUsedAt")).isNotNull();
@@ -178,6 +195,67 @@ class SessionApiTests {
         assertThat(tight.received()).isEmpty();
         // A small one still fits: 768 MB more makes 1536 of 2000.
         assertThat(create(PYTHON)).hasStatus(HttpStatus.CREATED);
+    }
+
+    @Test
+    void anAllowlistSessionGoesOnlyToAWorkerThatGivesItAndTakesItsHostsAlong() {
+        FakeWorker plain = worker("plain", 8, 100_000, NetworkLevel.OFF);
+        FakeWorker netted = worker("netted", 8, 10_000, NetworkLevel.ALLOWLIST);
+
+        MvcTestResult result = create(PYTHON_PIP);
+
+        assertThat(result).hasStatus(HttpStatus.CREATED);
+        UUID id = idOf(result);
+        String body = bodyOf(result);
+        assertThat((String) JsonPath.read(body, "$.network")).isEqualTo("ALLOWLIST");
+        assertThat((List<?>) JsonPath.read(body, "$.allowedHosts")).isEqualTo(PIP_HOSTS);
+        assertThat(plain.received()).isEmpty();
+        assertSameJson(
+                netted.received().getFirst().body(),
+                new StartSessionRequest(id, "python-pip", NetworkLevel.ALLOWLIST, PIP_HOSTS, 500, 512, 256, 64, 600, 3600));
+        Session row = sessions.findById(id).orElseThrow();
+        assertThat(row.getNetwork()).isEqualTo(NetworkLevel.ALLOWLIST);
+        assertThat(row.getAllowedHosts()).isEqualTo(PIP_HOSTS);
+    }
+
+    @Test
+    void aWorkerThatGivesThePublicInternetAlsoTakesAllowlistSessions() {
+        FakeWorker open = worker("open", 8, 10_000, NetworkLevel.PUBLIC);
+
+        assertThat(create(PYTHON_PIP)).hasStatus(HttpStatus.CREATED);
+        assertThat(create("{\"environment\": \"web\"}")).hasStatus(HttpStatus.CREATED);
+        assertThat(create(PYTHON)).hasStatus(HttpStatus.CREATED);
+
+        assertThat(open.received()).hasSize(3);
+    }
+
+    @Test
+    void withNoWorkerThatGivesTheNetworkCreateIs503SayingSo() {
+        FakeWorker plain = worker("plain", 8, 100_000, NetworkLevel.OFF);
+        FakeWorker netted = worker("netted", 8, 100_000, NetworkLevel.ALLOWLIST);
+        staleWorker("stale-open", NetworkLevel.PUBLIC);
+
+        MvcTestResult result = create("{\"environment\": \"web\"}");
+
+        assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(result).bodyJson().extractingPath("$.detail")
+                .isEqualTo("No worker can give a web session network access right now. Try again shortly.");
+        assertThat(plain.received()).isEmpty();
+        assertThat(netted.received()).isEmpty();
+        assertThat(sessions.count()).isZero();
+    }
+
+    @Test
+    void aFullWorkerThatGivesTheNetworkIsAWaitForRoom() {
+        worker("plain", 8, 100_000, NetworkLevel.OFF);
+        worker("netted", 1, 100_000, NetworkLevel.ALLOWLIST);
+        holdSessionOn("netted");
+
+        MvcTestResult result = create(PYTHON_PIP);
+
+        assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(result).bodyJson().extractingPath("$.detail")
+                .isEqualTo("No worker has room for a small session (768 MB) right now. Try again shortly.");
     }
 
     @Test
@@ -250,6 +328,18 @@ class SessionApiTests {
                    {"name": "small", "cpuMillicores": 500, "memoryMb": 512, "workspaceMb": 256, "processes": 64},
                    {"name": "medium", "cpuMillicores": 1000, "memoryMb": 1024, "workspaceMb": 512, "processes": 128},
                    {"name": "large", "cpuMillicores": 2000, "memoryMb": 2048, "workspaceMb": 1024, "processes": 256}]}"""));
+    }
+
+    @Test
+    void theEnvironmentsAreListedByNameWithWhatEachMayReach() {
+        MvcTestResult result = mvc.get().uri(SESSIONS + "/environments").exchange();
+
+        assertThat(result).hasStatus(HttpStatus.OK);
+        assertThat(json.readTree(bodyOf(result))).isEqualTo(json.readTree("""
+                [{"name": "python", "languages": ["python", "shell"], "network": "OFF", "allowedHosts": []},
+                 {"name": "python-pip", "languages": ["python", "shell"], "network": "ALLOWLIST",
+                  "allowedHosts": ["pypi.org", "files.pythonhosted.org"]},
+                 {"name": "web", "languages": ["python"], "network": "PUBLIC", "allowedHosts": []}]"""));
     }
 
     // ---- execs ------------------------------------------------------------------------------
@@ -603,24 +693,34 @@ class SessionApiTests {
     }
 
     private FakeWorker worker(String id, int maxSessions, int sessionMemoryMb) {
-        return workerSeenAt(id, maxSessions, sessionMemoryMb, Instant.now());
+        return worker(id, maxSessions, sessionMemoryMb, NetworkLevel.OFF);
+    }
+
+    private FakeWorker worker(String id, int maxSessions, int sessionMemoryMb, NetworkLevel maxNetwork) {
+        return workerSeenAt(id, maxSessions, sessionMemoryMb, maxNetwork, Instant.now());
     }
 
     /** Its last heartbeat is a minute old, so it counts as gone. */
     private FakeWorker staleWorker(String id) {
-        return workerSeenAt(id, 8, 100_000, Instant.now().minusSeconds(60));
+        return staleWorker(id, NetworkLevel.OFF);
     }
 
-    private FakeWorker workerSeenAt(String id, int maxSessions, int sessionMemoryMb, Instant lastSeen) {
+    private FakeWorker staleWorker(String id, NetworkLevel maxNetwork) {
+        return workerSeenAt(id, 8, 100_000, maxNetwork, Instant.now().minusSeconds(60));
+    }
+
+    private FakeWorker workerSeenAt(
+            String id, int maxSessions, int sessionMemoryMb, NetworkLevel maxNetwork, Instant lastSeen) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, sessionMemoryMb, lastSeen);
+        workers.register(id, fake.url(), maxSessions, sessionMemoryMb, maxNetwork, lastSeen);
         return fake;
     }
 
     /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
-        sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, workerId));
+        sessions.save(
+                new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private UUID createdSession() {
