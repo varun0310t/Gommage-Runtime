@@ -64,9 +64,14 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
-        // The fake workers send no heartbeats, so once 15 s had passed, the lost-worker check would
-        // end their sessions.
-        properties = "gommage.workers.lost-check-every=1h")
+        properties = {
+            // The fake workers send no heartbeats, so once 15 s had passed, the lost-worker check
+            // would end their sessions.
+            "gommage.workers.lost-check-every=1h",
+            "gommage.sessions.environments.python-pip.languages=python,shell",
+            "gommage.sessions.environments.python-pip.network=allowlist",
+            "gommage.sessions.environments.python-pip.allowed-hosts=pypi.org,files.pythonhosted.org",
+        })
 @Import(TestcontainersConfiguration.class)
 class McpSessionToolsTests {
 
@@ -160,6 +165,18 @@ class McpSessionToolsTests {
                 .containsEntry("memoryMb", 2048)
                 .containsEntry("workspaceMb", 1024)
                 .containsEntry("processes", 256);
+    }
+
+    @Test
+    void aSessionInAnAllowlistEnvironmentSaysWhatItMayReach() {
+        worker(WORKER, 8, NetworkLevel.ALLOWLIST);
+
+        Map<String, Object> session = answer(call("start_session", Map.of("environment", "python-pip")));
+
+        assertThat(session)
+                .containsEntry("environment", "python-pip")
+                .containsEntry("network", "ALLOWLIST")
+                .containsEntry("allowedHosts", List.of("pypi.org", "files.pythonhosted.org"));
     }
 
     @Test
@@ -449,7 +466,7 @@ class McpSessionToolsTests {
      */
     static Stream<Arguments> startsThatBreakARule() {
         return Stream.of(
-                arguments(Map.of("environment", "ruby"), "Unknown environment 'ruby'. Available: [python]"),
+                arguments(Map.of("environment", "ruby"), "Unknown environment 'ruby'. Available: [python, python-pip]"),
                 arguments(Map.of("environment", " "), "environment "),
                 arguments(Map.of("size", "huge"), "Unknown size 'huge'. Available: [small, medium, large]"),
                 arguments(Map.of("idleTimeoutSec", 0), "limits.idleTimeoutSec "),
@@ -484,9 +501,13 @@ class McpSessionToolsTests {
 
     /** With a fresh heartbeat. */
     private FakeWorker worker(String id, int maxSessions) {
+        return worker(id, maxSessions, NetworkLevel.OFF);
+    }
+
+    private FakeWorker worker(String id, int maxSessions, NetworkLevel maxNetwork) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, 10_000, NetworkLevel.OFF, Instant.now());
+        workers.register(id, fake.url(), maxSessions, 10_000, maxNetwork, Instant.now());
         return fake;
     }
 

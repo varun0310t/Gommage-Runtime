@@ -47,9 +47,9 @@ spring:
         # McpConfiguration fills in {sizes} from gommage.sessions.sizes, a list that ${...} cannot
         # write out. Keep the text in step with the tools in io.gommage.api.mcp.
         instructions: >-
-          Gommage runs code in isolated sandboxes: no network, an unprivileged user, a read-only
-          filesystem apart from /tmp (and /workspace in a session), and limits on memory, CPU and
-          processes.
+          Gommage runs code in isolated sandboxes: an unprivileged user, a read-only filesystem
+          apart from /tmp (and /workspace in a session), limits on memory, CPU and processes, and
+          no network unless a session's environment gives some.
 
           run_code runs a program once, in a new sandbox, and answers when it has ended. Nothing is
           kept after the run. A run gets ${gommage.jobs.default-limits.timeout-sec} seconds and
@@ -60,7 +60,12 @@ spring:
 
           To keep files between runs, use a session. start_session starts one, run_in_session runs
           code in its /workspace folder, where the files of earlier runs are, and end_session ends
-          it. A run in a session gets ${gommage.sessions.exec-timeout.default-sec} seconds unless it
+          it. A session's environment sets the languages it runs and what it may reach on the
+          network. The environments are:
+
+          {environments}
+
+          A run in a session gets ${gommage.sessions.exec-timeout.default-sec} seconds unless it
           asks for more with timeoutSec, up to ${gommage.sessions.exec-timeout.max-sec}. A
           session's size sets its CPU, the memory for its programs, the room for files in
           /workspace apart from that memory, and how many processes it may run. The sizes are
@@ -69,6 +74,12 @@ spring:
           ${gommage.sessions.default-limits.idle-timeout-sec} seconds without a run, or
           ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it started, and its
           files go with it. Call end_session when done, so its place on the worker is freed.
+
+          In an environment with network access, programs reach the internet through a proxy that
+          is already set in HTTP_PROXY and HTTPS_PROXY, on ports 80 and 443 only. Other ports, git
+          over SSH, raw sockets and DNS lookups do not work. pip install puts pure-Python packages
+          in /workspace/.local. A package with compiled parts needs an environment whose image has
+          it.
 
           A session's files can be looked at and moved without running code. list_files lists
           them. get_file shows one: a small image or text file as it is, and any other file as a
