@@ -320,7 +320,7 @@ class WorkerSessionTests {
     }
 
     @Test
-    void aNetworkedSessionGets503UntilThisWorkerCanGiveNetworkAccess() {
+    void aNetworkedSessionGets503WhileEgressIsOff() {
         HttpResponse<String> response =
                 start(place("python", WORKER_ID, 300, 600), NetworkLevel.ALLOWLIST, List.of("pypi.org"));
 
@@ -389,7 +389,8 @@ class WorkerSessionTests {
         // A container and an ACTIVE row with nothing in this process holding them: what a killed
         // worker leaves behind.
         UUID mine = place("python", WORKER_ID, 300, 600);
-        String containerId = sessionSandbox.start(new SessionSpec(mine, WORKER_ID, "python", 500, 256, WORKSPACE_MB, PROCESSES, 600));
+        String containerId = sessionSandbox.start(new SessionSpec(
+                mine, WORKER_ID, "python", NetworkLevel.OFF, List.of(), 500, 256, WORKSPACE_MB, PROCESSES, 600));
         rows.activate(mine, containerId, Instant.now());
         UUID elsewhere = place("python", ANOTHER_WORKER, 300, 600);
 

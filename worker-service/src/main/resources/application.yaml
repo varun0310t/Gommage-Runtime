@@ -73,3 +73,12 @@ gommage:
           exec-kinds:
             python: {extension: py, command: [python]}
             shell: {extension: sh, command: [sh]}
+    # How sessions reach the internet when their environment lets them. Each networked session gets
+    # a sealed network of its own, cut from subnet-pool, which needs a Docker that supports
+    # gateway_mode_ipv4=isolated: the worker checks at startup. Off, any session that needs network
+    # access gets 503 here. PUBLIC sessions also need allow-public.
+    egress:
+      enabled: false
+      allow-public: false
+      # Must not overlap the LAN or a VPN. Each session takes a /28.
+      subnet-pool: 10.250.0.0/16

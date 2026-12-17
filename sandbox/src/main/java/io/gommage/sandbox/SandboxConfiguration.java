@@ -34,7 +34,12 @@ public class SandboxConfiguration {
     }
 
     @Bean
-    SessionSandbox sessionSandbox(DockerClient dockerClient, SandboxProperties properties) {
-        return new DockerSessionSandbox(dockerClient, properties);
+    SessionNetworks sessionNetworks(DockerClient dockerClient, SandboxProperties properties) {
+        return new SessionNetworks(dockerClient, properties.egress());
+    }
+
+    @Bean
+    SessionSandbox sessionSandbox(DockerClient dockerClient, SandboxProperties properties, SessionNetworks networks) {
+        return new DockerSessionSandbox(dockerClient, properties, networks);
     }
 }

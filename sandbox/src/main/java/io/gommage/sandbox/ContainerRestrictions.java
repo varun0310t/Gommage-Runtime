@@ -16,9 +16,16 @@ final class ContainerRestrictions {
     private ContainerRestrictions() {
     }
 
-    /** The caller adds the mounts. */
+    /** No network at all. */
+    static final String NO_NETWORK = "none";
+
+    /**
+     * The caller adds the mounts.
+     *
+     * @param networkMode {@link #NO_NETWORK}, or a session's own sealed network
+     */
     static HostConfig hostConfig(
-            SandboxProperties properties, int cpuMillicores, int memoryMb, int pidsLimit) {
+            SandboxProperties properties, int cpuMillicores, int memoryMb, int pidsLimit, String networkMode) {
         long memoryBytes = memoryMb * 1024L * 1024L;
         return HostConfig.newHostConfig()
                 .withMemory(memoryBytes)
@@ -29,7 +36,7 @@ final class ContainerRestrictions {
                 .withPidsLimit((long) pidsLimit)
                 .withUlimits(List.of(
                         new Ulimit("nofile", (long) properties.openFilesLimit(), (long) properties.openFilesLimit())))
-                .withNetworkMode("none")
+                .withNetworkMode(networkMode)
                 .withReadonlyRootfs(true)
                 .withCapDrop(Capability.ALL)
                 .withSecurityOpts(List.of("no-new-privileges"))

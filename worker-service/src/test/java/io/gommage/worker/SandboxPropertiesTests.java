@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.gommage.sandbox.SandboxProperties;
 import java.nio.file.Path;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -40,6 +43,61 @@ class SandboxPropertiesTests {
     void aRelativeJobsDirStopsTheApplicationFromStarting() {
         runner.withPropertyValues("gommage.sandbox.jobs-dir=sandbox/jobs")
                 .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void sessionsGetNoNetworkAccessUnlessEgressIsTurnedOn() {
+        runner.run(context -> {
+            SandboxProperties.Egress egress = context.getBean(SandboxProperties.class).egress();
+            assertThat(egress.enabled()).isFalse();
+            assertThat(egress.allowPublic()).isFalse();
+            assertThat(egress.subnetPool()).isEqualTo("10.250.0.0/16");
+            assertThat(egress.subnetPrefix()).isEqualTo(28);
+            assertThat(egress.deny()).isEmpty();
+        });
+    }
+
+    @Test
+    void theEgressSettingsCanBeChanged() {
+        runner.withPropertyValues(
+                        "gommage.sandbox.egress.enabled=true",
+                        "gommage.sandbox.egress.allow-public=true",
+                        "gommage.sandbox.egress.subnet-pool=10.99.0.0/20",
+                        "gommage.sandbox.egress.subnet-prefix=27",
+                        "gommage.sandbox.egress.deny[0]=203.0.113.7",
+                        "gommage.sandbox.egress.deny[1]=2001:db8::/32")
+                .run(context -> {
+                    SandboxProperties.Egress egress = context.getBean(SandboxProperties.class).egress();
+                    assertThat(egress.enabled()).isTrue();
+                    assertThat(egress.allowPublic()).isTrue();
+                    assertThat(egress.subnetPool()).isEqualTo("10.99.0.0/20");
+                    assertThat(egress.subnetPrefix()).isEqualTo(27);
+                    assertThat(egress.deny()).containsExactly("203.0.113.7", "2001:db8::/32");
+                });
+    }
+
+    /** Several settings are split at ';'. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "subnet-pool=10.250.0.0",
+        "subnet-pool=10.250.0.1/16",
+        "subnet-pool=fd00::/64",
+        "subnet-prefix=30",
+        "subnet-prefix=23",
+        "subnet-pool=10.250.0.0/26;subnet-prefix=24",
+        "deny[0]=example.com",
+        "deny[0]=10.0.0.0/33",
+        "proxy-port=80",
+        "proxy-memory-mb=8",
+    })
+    void anEgressSettingThatBreaksItsRuleStopsTheApplicationFromStarting(String settings) {
+        String[] values = Arrays.stream(settings.split(";"))
+                .map(setting -> "gommage.sandbox.egress." + setting)
+                .toArray(String[]::new);
+        runner.withPropertyValues(values).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("gommage.sandbox.egress");
+        });
     }
 
     @Configuration(proxyBeanMethods = false)

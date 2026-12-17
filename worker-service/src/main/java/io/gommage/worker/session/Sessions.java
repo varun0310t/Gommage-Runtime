@@ -66,6 +66,7 @@ public class Sessions {
     private final SessionSandbox sandbox;
     private final SessionRepository sessionRows;
     private final Map<String, Environment> environments;
+    private final SandboxProperties.Egress egress;
     private final String workerId;
     private final int maxSessions;
     private final int sessionMemoryMb;
@@ -90,6 +91,7 @@ public class Sessions {
         this.sandbox = sandbox;
         this.sessionRows = sessionRows;
         this.environments = sandboxProperties.sessions().environments();
+        this.egress = sandboxProperties.egress();
         this.workerId = workerProperties.id();
         this.maxSessions = workerProperties.maxSessions();
         this.sessionMemoryMb = workerProperties.sessionMemoryMb();
@@ -111,6 +113,8 @@ public class Sessions {
                     id,
                     workerId,
                     request.environment(),
+                    request.network(),
+                    request.allowedHosts(),
                     request.cpuMillicores(),
                     request.memoryMb(),
                     request.workspaceMb(),
@@ -165,11 +169,20 @@ public class Sessions {
         }
     }
 
-    /** The API places a networked session only on a worker that registered as giving its level. */
+    /**
+     * The API places a networked session only on a worker that registered as giving its level. PUBLIC
+     * needs its own switch, as anything the sandbox can read could then leave.
+     */
     private void checkNetwork(StartSessionRequest request) {
-        if (request.network() != NetworkLevel.OFF) {
+        NetworkLevel network = request.network();
+        boolean given = switch (network) {
+            case OFF -> true;
+            case ALLOWLIST -> egress.enabled();
+            case PUBLIC -> egress.enabled() && egress.allowPublic();
+        };
+        if (!given) {
             throw new NetworkUnavailableException(
-                    "Worker " + workerId + " cannot give sessions " + request.network() + " network access");
+                    "Worker " + workerId + " cannot give sessions " + network + " network access");
         }
     }
 

@@ -7,7 +7,9 @@ import static org.awaitility.Awaitility.await;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Network;
 import io.gommage.common.session.InvalidWorkspacePathException;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.sandbox.SandboxProperties.Environment;
@@ -35,7 +37,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** Needs Docker and the sandbox-python image, which the Gradle test task builds first. */
+/**
+ * Needs Docker and the sandbox-python image, which the Gradle test task builds first. Session
+ * network access is on, and needs a Docker that supports the isolated gateway mode.
+ */
 class DockerSessionSandboxTests {
 
     private static final String WORKER = "session-test-worker";
@@ -49,20 +54,13 @@ class DockerSessionSandboxTests {
     /** Inside the project folder: Docker Desktop only mounts folders under the home directory. */
     private static final Path JOBS_DIR = Path.of("build", "test-session-jobs").toAbsolutePath();
 
-    private static final SandboxProperties PROPERTIES = new SandboxProperties(
-            JOBS_DIR,
-            null,
-            Map.of(),
-            1024 * 1024,
-            64,
-            64,
-            256,
-            new SandboxProperties.Sessions(
-                    Map.of("python", new Environment("sandbox-python", Map.of(
-                            "python", new ExecKind("py", List.of("python")),
-                            "shell", new ExecKind("sh", List.of("sh")))))));
+    private static final String POOL = "10.250.0.0/16";
+
+    private static final SandboxProperties PROPERTIES = properties(new SandboxProperties.Egress(
+            true, false, POOL, 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of()));
 
     private static DockerClient docker;
+    private static SessionNetworks networks;
     private static DockerSessionSandbox sandbox;
 
     private final List<UUID> started = new ArrayList<>();
@@ -70,7 +68,8 @@ class DockerSessionSandboxTests {
     @BeforeAll
     static void connect() {
         docker = new SandboxConfiguration().dockerClient(PROPERTIES);
-        sandbox = new DockerSessionSandbox(docker, PROPERTIES);
+        networks = new SessionNetworks(docker, PROPERTIES.egress());
+        sandbox = sandbox(PROPERTIES);
     }
 
     @AfterAll
@@ -86,6 +85,11 @@ class DockerSessionSandboxTests {
                         .withLabelFilter(List.of(DockerSessionSandbox.SESSION_ID_LABEL))
                         .exec())
                 .as("session containers still present")
+                .isEmpty();
+        assertThat(docker.listNetworksCmd()
+                        .withFilter("label", List.of(DockerSessionSandbox.SESSION_ID_LABEL))
+                        .exec())
+                .as("session networks still present")
                 .isEmpty();
         assertThat(sessionFolders()).as("session folders still present").isEmpty();
     }
@@ -198,13 +202,14 @@ class DockerSessionSandboxTests {
         UUID session = UUID.randomUUID();
         started.add(session);
 
-        String containerId = sandbox.start(new SessionSpec(session, WORKER, "python", 750, 96, 24, 32, 120));
+        String containerId = sandbox.start(new SessionSpec(session, WORKER, "python", NetworkLevel.OFF, List.of(), 750, 96, 24, 32, 120));
 
         HostConfig host = docker.inspectContainerCmd(containerId).exec().getHostConfig();
         assertThat(host.getMemory()).isEqualTo(120L * 1024 * 1024);
         assertThat(host.getMemorySwap()).isEqualTo(120L * 1024 * 1024);
         assertThat(host.getNanoCPUs()).isEqualTo(750_000_000L);
         assertThat(host.getPidsLimit()).isEqualTo(32L);
+        assertThat(host.getNetworkMode()).isEqualTo("none");
         assertThat(host.getTmpFs()).containsEntry("/workspace", "rw,size=24m,uid=65534,gid=65534,mode=0755");
     }
 
@@ -407,7 +412,7 @@ class DockerSessionSandboxTests {
         docker.removeContainerCmd(containerId).withForce(true).exec();
 
         // The worker starts again, with a new sandbox that knows nothing of the session.
-        DockerSessionSandbox restarted = new DockerSessionSandbox(docker, PROPERTIES);
+        DockerSessionSandbox restarted = sandbox(PROPERTIES);
 
         assertThat(restarted.removeLeftovers(WORKER)).isEmpty();
         assertThat(sessionFolders()).isEmpty();
@@ -422,6 +427,163 @@ class DockerSessionSandboxTests {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> sandbox.removeLeftovers("")).isInstanceOf(IllegalArgumentException.class);
         assertThat(containersOf(session)).isZero();
+    }
+
+    // ---- network access ---------------------------------------------------------------------
+
+    @Test
+    void aNetworkedSessionRunsOnASealedNetworkOfItsOwn() throws Exception {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+
+        String containerId = sandbox.start(networkedSpec(session, WORKER));
+
+        String name = "gommage-net-" + session;
+        assertThat(docker.inspectContainerCmd(containerId).exec().getNetworkSettings().getNetworks())
+                .containsOnlyKeys(name);
+        Network network = docker.inspectNetworkCmd().withNetworkId(name).exec();
+        assertThat(network.getInternal()).isTrue();
+        assertThat(network.getOptions()).containsEntry("com.docker.network.bridge.gateway_mode_ipv4", "isolated");
+        assertThat(network.getIpam().getConfig()).singleElement().satisfies(config -> {
+            Ipv4Subnet subnet = Ipv4Subnet.parseOrNull(config.getSubnet());
+            assertThat(subnet.prefix()).isEqualTo(28);
+            assertThat(subnet.overlaps(Ipv4Subnet.parseOrNull(POOL))).isTrue();
+            assertThat(config.getGateway()).isNullOrEmpty();
+        });
+        assertThat(network.getLabels()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "gommage.network", "session",
+                DockerSessionSandbox.SESSION_ID_LABEL, session.toString(),
+                WorkerIds.LABEL, WORKER));
+    }
+
+    @Test
+    void aNetworkedSessionCannotReachTheHostTheInternetOrAnotherSession() throws Exception {
+        UUID other = startNetworked(WORKER);
+        // A server in the other session, so a refusal there could only come from the network.
+        exec(other, "shell", "python -m http.server 8000 >/dev/null 2>&1 &");
+        assertThat(exec(other, "python", tcpProbe("127.0.0.1", 8000)).stdout()).isEqualTo("open\n");
+        String otherIp = ipOf(other);
+        UUID session = startNetworked(WORKER);
+
+        SandboxResult result = exec(session, "python", """
+                import socket
+                routes = [line.split()[1] for line in open('/proc/net/route').read().splitlines()[1:]]
+                print('default route' if '00000000' in routes else 'no default route')
+                for name in ['host.docker.internal', 'pypi.org']:
+                    try:
+                        socket.getaddrinfo(name, 443)
+                        print(name, 'resolves')
+                    except OSError:
+                        print(name, 'does not resolve')
+                for host, port in [('192.168.65.254', 80), ('1.1.1.1', 443), ('%s', 8000)]:
+                    try:
+                        socket.create_connection((host, port), timeout=2).close()
+                        print(host, 'open')
+                    except OSError:
+                        print(host, 'closed')
+                """.formatted(otherIp));
+
+        assertThat(result.stdout()).isEqualTo(String.join("\n",
+                "no default route",
+                "host.docker.internal does not resolve",
+                "pypi.org does not resolve",
+                "192.168.65.254 closed",
+                "1.1.1.1 closed",
+                otherIp + " closed",
+                ""));
+    }
+
+    @Test
+    void twoNetworkedSessionsGetSubnetsOfTheirOwn() throws Exception {
+        UUID first = startNetworked(WORKER);
+        UUID second = startNetworked(WORKER);
+
+        assertThat(subnetOf(first)).isNotEqualTo(subnetOf(second));
+    }
+
+    @Test
+    void aSubnetThatIsTakenIsSkipped() throws Exception {
+        UUID before = startNetworked(WORKER);
+        String freed = subnetOf(before);
+        sandbox.destroy(before);
+        // Someone else's network now has the subnet the next session would have had.
+        String squatter = docker.createNetworkCmd()
+                .withName("gommage-test-squatter-" + UUID.randomUUID())
+                .withInternal(true)
+                .withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(freed)))
+                .exec()
+                .getId();
+        try {
+            UUID session = startNetworked(WORKER);
+
+            assertThat(subnetOf(session)).isNotEqualTo(freed);
+        } finally {
+            docker.removeNetworkCmd(squatter).exec();
+        }
+    }
+
+    @Test
+    void destroyRemovesTheNetworkAfterTheContainer() throws Exception {
+        UUID session = startNetworked(WORKER);
+
+        sandbox.destroy(session);
+
+        assertThat(containersOf(session)).isZero();
+        assertThat(networksOf(session)).isZero();
+    }
+
+    @Test
+    void aNetworkedSessionThatCannotStartLeavesNoNetwork() {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+
+        assertThatThrownBy(() -> sandbox.start(networkedSpec(session, WORKER, "missing-image")))
+                .isInstanceOf(SandboxException.class)
+                .hasMessageContaining("gommage-no-such-image");
+        assertThat(networksOf(session)).isZero();
+    }
+
+    @Test
+    void aNetworkedSessionIsRefusedWhileEgressIsOff() {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+        DockerSessionSandbox egressOff = sandbox(properties(null));
+
+        assertThatThrownBy(() -> egressOff.start(networkedSpec(session, WORKER)))
+                .isInstanceOf(SandboxException.class)
+                .hasMessageContaining("gommage.sandbox.egress.enabled is off");
+        assertThat(containersOf(session)).isZero();
+        assertThat(networksOf(session)).isZero();
+    }
+
+    @Test
+    void removeLeftoversRemovesOnlyThatWorkersNetworks() throws Exception {
+        UUID mine = startNetworked(WORKER);
+        UUID someoneElses = startNetworked("another-worker");
+
+        assertThat(sandbox.removeLeftovers(WORKER)).containsExactly(mine);
+
+        assertThat(networksOf(mine)).isZero();
+        assertThat(networksOf(someoneElses)).isEqualTo(1);
+    }
+
+    @Test
+    void removeLeftoversAlsoRemovesTheNetworkOfASessionWhoseContainerIsGone() throws Exception {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+        String containerId = sandbox.start(networkedSpec(session, WORKER));
+        docker.removeContainerCmd(containerId).withForce(true).exec();
+
+        assertThat(sandbox(PROPERTIES).removeLeftovers(WORKER)).isEmpty();
+        assertThat(networksOf(session)).isZero();
+    }
+
+    @Test
+    void thisDockerCanSealANetworkAndTheCheckLeavesNothing() {
+        networks.checkIsolatedMode();
+
+        assertThat(docker.listNetworksCmd().withFilter("label", List.of("gommage.network=check")).exec())
+                .isEmpty();
     }
 
     // ---- files in /workspace ----------------------------------------------------------------
@@ -626,8 +788,102 @@ class DockerSessionSandboxTests {
         return start(128);
     }
 
+    private static SandboxProperties properties(SandboxProperties.Egress egress) {
+        Map<String, ExecKind> kinds = Map.of(
+                "python", new ExecKind("py", List.of("python")),
+                "shell", new ExecKind("sh", List.of("sh")));
+        return new SandboxProperties(
+                JOBS_DIR,
+                null,
+                Map.of(),
+                1024 * 1024,
+                64,
+                64,
+                256,
+                new SandboxProperties.Sessions(Map.of(
+                        "python", new Environment("sandbox-python", kinds),
+                        "missing-image", new Environment("gommage-no-such-image", kinds))),
+                egress);
+    }
+
+    private static DockerSessionSandbox sandbox(SandboxProperties properties) {
+        return new DockerSessionSandbox(docker, properties, new SessionNetworks(docker, properties.egress()));
+    }
+
+    private static SessionSpec networkedSpec(UUID session, String workerId) {
+        return networkedSpec(session, workerId, "python");
+    }
+
+    private static SessionSpec networkedSpec(UUID session, String workerId, String environment) {
+        return new SessionSpec(
+                session,
+                workerId,
+                environment,
+                NetworkLevel.ALLOWLIST,
+                List.of("pypi.org"),
+                500,
+                128,
+                WORKSPACE_MB,
+                PROCESSES,
+                120);
+    }
+
+    private UUID startNetworked(String workerId) throws SandboxException {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+        sandbox.start(networkedSpec(session, workerId));
+        return session;
+    }
+
+    /** Tries for up to 5 seconds, for a server that is still starting. */
+    private static String tcpProbe(String host, int port) {
+        return """
+                import socket, time
+                for _ in range(50):
+                    try:
+                        socket.create_connection(('%s', %d), timeout=1).close()
+                        print('open')
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    print('closed')
+                """.formatted(host, port);
+    }
+
+    private static String subnetOf(UUID session) {
+        return docker.inspectNetworkCmd()
+                .withNetworkId("gommage-net-" + session)
+                .exec()
+                .getIpam()
+                .getConfig()
+                .getFirst()
+                .getSubnet();
+    }
+
+    private static String ipOf(UUID session) {
+        String containerId = docker.listContainersCmd()
+                .withLabelFilter(Map.of(DockerSessionSandbox.SESSION_ID_LABEL, session.toString()))
+                .exec()
+                .getFirst()
+                .getId();
+        return docker.inspectContainerCmd(containerId)
+                .exec()
+                .getNetworkSettings()
+                .getNetworks()
+                .get("gommage-net-" + session)
+                .getIpAddress();
+    }
+
+    private static int networksOf(UUID session) {
+        return docker.listNetworksCmd()
+                .withFilter("label", List.of(DockerSessionSandbox.SESSION_ID_LABEL + "=" + session))
+                .exec()
+                .size();
+    }
+
     private static SessionSpec spec(UUID session, String workerId, String environment, int lifetimeSec) {
-        return new SessionSpec(session, workerId, environment, 500, 128, WORKSPACE_MB, PROCESSES, lifetimeSec);
+        return new SessionSpec(session, workerId, environment, NetworkLevel.OFF, List.of(), 500, 128, WORKSPACE_MB, PROCESSES, lifetimeSec);
     }
 
     private UUID start(int memoryMb) throws SandboxException {
@@ -637,7 +893,7 @@ class DockerSessionSandboxTests {
     private UUID start(int memoryMb, int workspaceMb, int processes) throws SandboxException {
         UUID session = UUID.randomUUID();
         started.add(session);
-        sandbox.start(new SessionSpec(session, WORKER, "python", 500, memoryMb, workspaceMb, processes, 120));
+        sandbox.start(new SessionSpec(session, WORKER, "python", NetworkLevel.OFF, List.of(), 500, memoryMb, workspaceMb, processes, 120));
         return session;
     }
 

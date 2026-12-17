@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
 import io.gommage.common.session.InvalidWorkspacePathException;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.common.session.WorkspacePaths;
@@ -43,6 +44,9 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The container's main process is {@code sleep}, so it stops and removes itself at the end of
  * its lifetime, even when its worker is gone.
+ *
+ * <p>A session with network access gets a sealed network of its own instead of none. It is removed
+ * after the container, whenever the session ends.
  *
  * <p>Files are listed, read and written with {@code docker exec} too, as the container's user.
  * {@code docker cp} cannot be used: it does not see a tmpfs. Working inside the container also
@@ -85,15 +89,17 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
     private final DockerClient docker;
     private final SandboxProperties properties;
+    private final SessionNetworks networks;
 
     private final Map<UUID, Running> sessions = new ConcurrentHashMap<>();
 
     private record Running(String containerId, String environmentName, Environment environment, Path dir) {
     }
 
-    public DockerSessionSandbox(DockerClient docker, SandboxProperties properties) {
+    public DockerSessionSandbox(DockerClient docker, SandboxProperties properties, SessionNetworks networks) {
         this.docker = docker;
         this.properties = properties;
+        this.networks = networks;
     }
 
     @Override
@@ -102,14 +108,22 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (environment == null) {
             throw new SandboxException("No session environment named '" + spec.environment() + "' is configured");
         }
+        boolean networked = spec.network() != NetworkLevel.OFF;
+        if (networked && !properties.egress().enabled()) {
+            throw new SandboxException("Session " + spec.sessionId() + " needs " + spec.network()
+                    + " network access, and gommage.sandbox.egress.enabled is off");
+        }
         Path dir = workerDir(spec.workerId()).resolve(spec.sessionId().toString());
         String containerId = null;
         try {
             HostFiles.createReadableDir(dir);
+            String networkMode = networked
+                    ? networks.create(spec.sessionId(), spec.workerId()).name()
+                    : ContainerRestrictions.NO_NETWORK;
             // The files in /workspace are held in memory, so they get room of their own on top.
             int memoryMb = spec.memoryMb() + spec.workspaceMb();
             HostConfig hostConfig = ContainerRestrictions.hostConfig(
-                            properties, spec.cpuMillicores(), memoryMb, spec.processes())
+                            properties, spec.cpuMillicores(), memoryMb, spec.processes(), networkMode)
                     .withTmpFs(Map.of(
                             "/tmp", "rw,size=" + properties.tmpfsMb() + "m",
                             // Owned by the container's user, the only one who may write there.
@@ -133,13 +147,16 @@ public final class DockerSessionSandbox implements SessionSandbox {
             sessions.put(spec.sessionId(), new Running(containerId, spec.environment(), environment, dir));
             return containerId;
         } catch (NotFoundException e) {
-            discard(containerId, dir);
+            discard(spec.sessionId(), containerId, dir);
             throw new SandboxException(
                     "Docker could not find what session " + spec.sessionId() + " needs. Is the image '"
                             + environment.image() + "' built? " + e.getMessage(),
                     e);
+        } catch (SandboxException e) {
+            discard(spec.sessionId(), containerId, dir);
+            throw e;
         } catch (IOException | RuntimeException e) {
-            discard(containerId, dir);
+            discard(spec.sessionId(), containerId, dir);
             throw new SandboxException("Could not start session " + spec.sessionId() + ": " + e.getMessage(), e);
         }
     }
@@ -499,6 +516,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
             } catch (RuntimeException e) {
                 log.warn("Could not look for containers of session {}", sessionId, e);
             }
+            networks.remove(sessionId);
             deleteFolderOf(sessionId);
         } finally {
             if (interrupted) {
@@ -531,8 +549,10 @@ public final class DockerSessionSandbox implements SessionSandbox {
                 log.warn("Removed container {} with a session label that is not an id: {}", container.getId(), label);
             }
         }
-        // All of them at once, so also the folders of sessions whose containers are gone already,
-        // such as one that removed itself at the end of its lifetime while this worker was down.
+        // All of them at once, so also the networks and folders of sessions whose containers are
+        // gone already, such as one that removed itself at the end of its lifetime while this
+        // worker was down.
+        networks.removeLeftovers(workerId);
         HostFiles.deleteTree(workerDir);
         return removed;
     }
@@ -558,10 +578,11 @@ public final class DockerSessionSandbox implements SessionSandbox {
         }
     }
 
-    private void discard(String containerId, Path dir) {
+    private void discard(UUID sessionId, String containerId, Path dir) {
         if (containerId != null) {
             removeContainer(containerId);
         }
+        networks.remove(sessionId);
         HostFiles.deleteTree(dir);
     }
 
