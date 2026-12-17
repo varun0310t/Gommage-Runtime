@@ -16,7 +16,7 @@ To run a second worker on the same machine, give it its own name and its own int
 
 The API listens on 127.0.0.1 only, because it has no authentication and anyone who can reach it can run code. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network, and keep it behind a firewall.
 
-Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image.
+Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image and the `gommage-egress-proxy` image that sessions with network access use, and the tests create the shared `gommage-egress` network if it is missing.
 
 ## Running a job
 

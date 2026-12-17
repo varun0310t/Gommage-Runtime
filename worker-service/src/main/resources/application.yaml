@@ -74,9 +74,10 @@ gommage:
             python: {extension: py, command: [python]}
             shell: {extension: sh, command: [sh]}
     # How sessions reach the internet when their environment lets them. Each networked session gets
-    # a sealed network of its own, cut from subnet-pool, which needs a Docker that supports
-    # gateway_mode_ipv4=isolated: the worker checks at startup. Off, any session that needs network
-    # access gets 503 here. PUBLIC sessions also need allow-public.
+    # a sealed network of its own, cut from subnet-pool, and a Squid proxy of its own as its only
+    # way out. That needs a Docker that supports gateway_mode_ipv4=isolated, and the
+    # gommage-egress-proxy image (./gradlew sandboxImages): the worker checks both at startup. Off,
+    # any session that needs network access gets 503 here. PUBLIC sessions also need allow-public.
     egress:
       enabled: false
       allow-public: false

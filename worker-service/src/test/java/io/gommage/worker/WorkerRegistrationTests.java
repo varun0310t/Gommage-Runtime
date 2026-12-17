@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.jobstore.Worker;
 import io.gommage.jobstore.WorkerRepository;
+import io.gommage.sandbox.SandboxProperties;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,7 +14,10 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
@@ -52,8 +56,23 @@ class WorkerRegistrationTests {
 
         assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:" + port);
         assertThat(worker.getMaxSessions()).isEqualTo(8);
-        // Sessions have no network yet, so the API sends this worker none that needs one.
+        // Egress is off, so the API sends this worker no session that needs network access.
         assertThat(worker.getMaxNetwork()).isEqualTo(NetworkLevel.OFF);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "false, false, OFF",
+        "false, true,  OFF",
+        "true,  false, ALLOWLIST",
+        "true,  true,  PUBLIC",
+    })
+    void theWorkerRegistersTheWidestNetworkItsEgressSettingsGive(
+            boolean enabled, boolean allowPublic, NetworkLevel expected) {
+        SandboxProperties.Egress egress = new SandboxProperties.Egress(
+                enabled, allowPublic, "10.250.0.0/16", 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of());
+
+        assertThat(WorkerRegistration.maxNetwork(egress)).isEqualTo(expected);
     }
 
     @Test

@@ -25,7 +25,12 @@ public final class SessionNetworks {
 
     static final String SESSION_NETWORK = "session";
 
+    /** "egress" on the network every worker's proxies share. */
+    static final String EGRESS_NETWORK = "egress";
+
     static final String ISOLATED_GATEWAY_OPTION = "com.docker.network.bridge.gateway_mode_ipv4";
+
+    static final String ICC_OPTION = "com.docker.network.bridge.enable_icc";
 
     /** How often a subnet may be taken by someone else between looking and creating. */
     private static final int MAX_RACES = 16;
@@ -134,6 +139,49 @@ public final class SessionNetworks {
             if (id != null) {
                 removeNetwork(id);
             }
+        }
+    }
+
+    /**
+     * Creates the network the proxies reach the internet through, unless it exists. It is shared by
+     * every worker on this Docker and never removed. With ICC off, one session's proxy cannot reach
+     * another's.
+     *
+     * @throws IllegalStateException if a network of that name exists but is not such a network
+     */
+    public void ensureEgressNetwork() {
+        String name = egress.network();
+        Network network = inspectOrNull(name);
+        if (network == null) {
+            try {
+                docker.createNetworkCmd()
+                        .withName(name)
+                        .withDriver("bridge")
+                        .withOptions(Map.of(ICC_OPTION, "false"))
+                        .withLabels(Map.of(NETWORK_LABEL, EGRESS_NETWORK))
+                        .exec();
+                log.info("Created the network {}, which session proxies reach the internet through", name);
+            } catch (DockerException e) {
+                // Another worker on this Docker made it first.
+                if (!String.valueOf(e.getMessage()).contains("already exists")) {
+                    throw new IllegalStateException("Could not create the network " + name + ": " + e.getMessage(), e);
+                }
+            }
+            network = docker.inspectNetworkCmd().withNetworkId(name).exec();
+        }
+        boolean iccOff = network.getOptions() != null && "false".equals(network.getOptions().get(ICC_OPTION));
+        if (!"bridge".equals(network.getDriver()) || Boolean.TRUE.equals(network.getInternal()) || !iccOff) {
+            throw new IllegalStateException("The network " + name + " (gommage.sandbox.egress.network) exists, but is not"
+                    + " a bridge with a way out and " + ICC_OPTION + "=false. Remove it, and the worker creates it"
+                    + " as it should be.");
+        }
+    }
+
+    private Network inspectOrNull(String name) {
+        try {
+            return docker.inspectNetworkCmd().withNetworkId(name).exec();
+        } catch (NotFoundException e) {
+            return null;
         }
     }
 

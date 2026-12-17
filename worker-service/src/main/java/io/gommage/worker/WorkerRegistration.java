@@ -2,6 +2,7 @@ package io.gommage.worker;
 
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.jobstore.WorkerRepository;
+import io.gommage.sandbox.SandboxProperties;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,11 +24,9 @@ public class WorkerRegistration {
 
     private static final Logger log = LoggerFactory.getLogger(WorkerRegistration.class);
 
-    /** No sandbox network yet: sessions run with none, as they always have. */
-    static final NetworkLevel MAX_NETWORK = NetworkLevel.OFF;
-
     private final WorkerRepository workers;
     private final WorkerProperties properties;
+    private final NetworkLevel maxNetwork;
 
     /** Null until the HTTP port is open. */
     private volatile String url;
@@ -35,9 +34,19 @@ public class WorkerRegistration {
     /** Until this run has written its row, a heartbeat registers instead. */
     private volatile boolean registered;
 
-    public WorkerRegistration(WorkerRepository workers, WorkerProperties properties) {
+    public WorkerRegistration(
+            WorkerRepository workers, WorkerProperties properties, SandboxProperties sandboxProperties) {
         this.workers = workers;
         this.properties = properties;
+        this.maxNetwork = maxNetwork(sandboxProperties.egress());
+    }
+
+    /** The widest network access this worker gives sessions, which the API places them by. */
+    static NetworkLevel maxNetwork(SandboxProperties.Egress egress) {
+        if (!egress.enabled()) {
+            return NetworkLevel.OFF;
+        }
+        return egress.allowPublic() ? NetworkLevel.PUBLIC : NetworkLevel.ALLOWLIST;
     }
 
     @EventListener
@@ -84,7 +93,7 @@ public class WorkerRegistration {
                     url,
                     properties.maxSessions(),
                     properties.sessionMemoryMb(),
-                    MAX_NETWORK,
+                    maxNetwork,
                     Instant.now());
             registered = true;
             log.info(
@@ -93,7 +102,7 @@ public class WorkerRegistration {
                     url,
                     properties.maxSessions(),
                     properties.sessionMemoryMb(),
-                    MAX_NETWORK);
+                    maxNetwork);
         } catch (RuntimeException e) {
             log.warn("Could not register worker {}. The next heartbeat tries again", properties.id(), e);
         }

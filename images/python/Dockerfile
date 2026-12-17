@@ -8,9 +8,13 @@ FROM python:3.14-slim
 # The root filesystem is read-only at run time, so Python must not try to write .pyc files next
 # to the code. Unbuffered output makes each print reach the worker as it happens, which the live
 # output stream depends on. HOME points at the only writable place, the tmpfs mounted at /tmp.
+# In a session with network access, pip install puts packages in /workspace, which is far larger
+# than /tmp, and keeps no cache. A job has no /workspace and no network, so it is unaffected.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    PYTHONUSERBASE=/workspace/.local \
+    PIP_NO_CACHE_DIR=1
 
 # A job's code is mounted here, read-only.
 RUN mkdir /job

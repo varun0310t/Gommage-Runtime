@@ -45,8 +45,9 @@ import org.slf4j.LoggerFactory;
  * <p>The container's main process is {@code sleep}, so it stops and removes itself at the end of
  * its lifetime, even when its worker is gone.
  *
- * <p>A session with network access gets a sealed network of its own instead of none. It is removed
- * after the container, whenever the session ends.
+ * <p>A session with network access gets a sealed network of its own instead of none, shared only
+ * with its own proxy, its one way out. The proxy is started first, and when the session ends both
+ * containers are removed before the network.
  *
  * <p>Files are listed, read and written with {@code docker exec} too, as the container's user.
  * {@code docker cp} cannot be used: it does not see a tmpfs. Working inside the container also
@@ -90,16 +91,21 @@ public final class DockerSessionSandbox implements SessionSandbox {
     private final DockerClient docker;
     private final SandboxProperties properties;
     private final SessionNetworks networks;
+    private final SessionProxies proxies;
 
     private final Map<UUID, Running> sessions = new ConcurrentHashMap<>();
 
-    private record Running(String containerId, String environmentName, Environment environment, Path dir) {
+    /** @param proxyContainerId null for a session without network access */
+    private record Running(
+            String containerId, String proxyContainerId, String environmentName, Environment environment, Path dir) {
     }
 
-    public DockerSessionSandbox(DockerClient docker, SandboxProperties properties, SessionNetworks networks) {
+    public DockerSessionSandbox(
+            DockerClient docker, SandboxProperties properties, SessionNetworks networks, SessionProxies proxies) {
         this.docker = docker;
         this.properties = properties;
         this.networks = networks;
+        this.proxies = proxies;
     }
 
     @Override
@@ -117,9 +123,21 @@ public final class DockerSessionSandbox implements SessionSandbox {
         String containerId = null;
         try {
             HostFiles.createReadableDir(dir);
-            String networkMode = networked
-                    ? networks.create(spec.sessionId(), spec.workerId()).name()
-                    : ContainerRestrictions.NO_NETWORK;
+            String networkMode = ContainerRestrictions.NO_NETWORK;
+            String proxyContainerId = null;
+            List<String> env = List.of();
+            if (networked) {
+                SessionNetworks.SessionNetwork network = networks.create(spec.sessionId(), spec.workerId());
+                proxyContainerId = proxies.start(
+                        spec.sessionId(),
+                        spec.workerId(),
+                        spec.network(),
+                        spec.allowedHosts(),
+                        network,
+                        spec.lifetimeSec());
+                networkMode = network.name();
+                env = proxies.sandboxEnv(network);
+            }
             // The files in /workspace are held in memory, so they get room of their own on top.
             int memoryMb = spec.memoryMb() + spec.workspaceMb();
             HostConfig hostConfig = ContainerRestrictions.hostConfig(
@@ -137,6 +155,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .withCmd("sleep", Integer.toString(spec.lifetimeSec()))
                     .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
                     .withWorkingDir(WORKSPACE)
+                    .withEnv(env)
                     .withLabels(Map.of(
                             SESSION_ID_LABEL, spec.sessionId().toString(),
                             WorkerIds.LABEL, spec.workerId()))
@@ -144,7 +163,8 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .exec()
                     .getId();
             docker.startContainerCmd(containerId).exec();
-            sessions.put(spec.sessionId(), new Running(containerId, spec.environment(), environment, dir));
+            sessions.put(
+                    spec.sessionId(), new Running(containerId, proxyContainerId, spec.environment(), environment, dir));
             return containerId;
         } catch (NotFoundException e) {
             discard(spec.sessionId(), containerId, dir);
@@ -492,9 +512,14 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (session == null) {
             return false;
         }
+        // Without its proxy, a networked session has lost its way out: the caller ends it.
+        return isRunning(session.containerId())
+                && (session.proxyContainerId() == null || isRunning(session.proxyContainerId()));
+    }
+
+    private boolean isRunning(String containerId) {
         try {
-            return Boolean.TRUE.equals(
-                    docker.inspectContainerCmd(session.containerId()).exec().getState().getRunning());
+            return Boolean.TRUE.equals(docker.inspectContainerCmd(containerId).exec().getState().getRunning());
         } catch (NotFoundException e) {
             return false;
         }
@@ -518,6 +543,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
             }
             networks.remove(sessionId);
             deleteFolderOf(sessionId);
+            proxies.removeFolder(sessionId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -554,6 +580,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         // worker was down.
         networks.removeLeftovers(workerId);
         HostFiles.deleteTree(workerDir);
+        proxies.removeLeftoverFolders(workerId);
         return removed;
     }
 
@@ -582,7 +609,16 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (containerId != null) {
             removeContainer(containerId);
         }
+        // Such as a proxy that started.
+        try {
+            for (Container container : containers(Map.of(SESSION_ID_LABEL, sessionId.toString()))) {
+                removeContainer(container.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not look for containers of session {}", sessionId, e);
+        }
         networks.remove(sessionId);
+        proxies.removeFolder(sessionId);
         HostFiles.deleteTree(dir);
     }
 
