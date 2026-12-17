@@ -28,6 +28,9 @@ jobs:
       - name: Build the sandbox-python image
         run: docker build -t sandbox-python images/python
 
+      - name: Build the egress proxy image
+        run: docker build -t gommage-egress-proxy images/egress-proxy
+
       # Runs one script with the same restrictions a real job gets, and without --user, so it
       # also proves the image is non-root by default. mktemp makes the directory private to
       # the runner's user; the container's user needs to read it, hence the chmod.
@@ -42,6 +45,22 @@ jobs:
             -v "$dir:/job:ro" sandbox-python)
           echo "$out"
           test "$out" = "hello from uid 65534"
+
+      # Sessions with network access run on a sealed network: internal, with no gateway at all. The
+      # tests need a Docker that can make one, so this says so clearly before they start.
+      - name: Check that Docker can seal session networks
+        run: |
+          if ! docker network create --internal \
+              -o com.docker.network.bridge.gateway_mode_ipv4=isolated ci-sealed-check > /dev/null; then
+            echo "::error::This Docker cannot seal networks: it needs a Docker Engine that supports gateway_mode_ipv4=isolated."
+            exit 1
+          fi
+          ipam=$(docker network inspect -f '{{json .IPAM.Config}}' ci-sealed-check)
+          docker network rm ci-sealed-check > /dev/null
+          if echo "$ipam" | grep -q '"Gateway"'; then
+            echo "::error::This Docker gave a sealed network a gateway anyway ($ipam), so it cannot seal networks."
+            exit 1
+          fi
 
       # The tests start containers through Testcontainers; the runner already has Docker.
       - name: Build and test

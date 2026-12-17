@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,6 +56,12 @@ public class SessionController {
     @GetMapping("/sizes")
     public SessionSizes sizes() {
         return sessionService.sizes();
+    }
+
+    /** What a session can be started in, sorted by name, with what each may reach. */
+    @GetMapping("/environments")
+    public List<SessionEnvironment> environments() {
+        return sessionService.environments();
     }
 
     @GetMapping("/{id}")

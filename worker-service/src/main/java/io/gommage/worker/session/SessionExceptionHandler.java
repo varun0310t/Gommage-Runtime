@@ -47,6 +47,11 @@ class SessionExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
+    @ExceptionHandler(NetworkUnavailableException.class)
+    ProblemDetail networkUnavailable(NetworkUnavailableException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     /** The cause can name host paths and Docker internals, so it goes to the log only. */
     @ExceptionHandler(StartFailedException.class)
     ProblemDetail startFailed(StartFailedException ex) {

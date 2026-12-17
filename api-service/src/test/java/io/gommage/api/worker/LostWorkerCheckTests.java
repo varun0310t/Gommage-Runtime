@@ -7,6 +7,7 @@ import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobOutputMessage;
 import io.gommage.common.messaging.Topics;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.jobstore.Job;
@@ -73,7 +74,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfAWorkerThatFellSilentFailsAsWorkerLost() {
-        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
+        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID id = runningJob("silent", aMinuteAgo);
 
         check.run();
@@ -101,7 +102,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfALiveWorkerIsLeftAlone() {
-        workers.register("live", URL, 4, 10_000, Instant.now());
+        workers.register("live", URL, 4, 10_000, NetworkLevel.OFF, Instant.now());
         UUID id = runningJob("live", aMinuteAgo);
 
         check.run();
@@ -123,7 +124,7 @@ class LostWorkerCheckTests {
 
     @Test
     void queuedAndEndedJobsAreLeftAlone() {
-        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
+        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID queued = jobs.save(python()).getId();
         UUID succeeded = runningJob("silent", aMinuteAgo);
         assertThat(jobs.finish(succeeded, "silent", JobStatus.SUCCEEDED, null, 0, "hello\n", "", false, 12L, aMinuteAgo))
@@ -141,7 +142,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aResultThatComesAfterTheCheckIsDropped() {
-        workers.register("slow", URL, 4, 10_000, aMinuteAgo);
+        workers.register("slow", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID id = runningJob("slow", aMinuteAgo);
 
         check.run();
@@ -154,8 +155,10 @@ class LostWorkerCheckTests {
 
     @Test
     void theSessionsOfASilentWorkerEndInTheSameRun() {
-        workers.register("silent", URL, 4, 10_000, aMinuteAgo);
-        UUID session = sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, "silent")).getId();
+        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
+        UUID session = sessions.save(
+                        new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, "silent"))
+                .getId();
         UUID job = runningJob("silent", aMinuteAgo);
 
         check.run();

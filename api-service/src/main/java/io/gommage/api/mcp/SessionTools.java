@@ -72,8 +72,8 @@ public class SessionTools {
             description = """
                     Starts a session: a sandbox that keeps running between runs, so the files one \
                     run_in_session writes in /workspace are there for the next. Answers with the \
-                    sessionId, the languages run_in_session takes in it, its size and its limits. \
-                    Call end_session when done with it.""",
+                    sessionId, the languages run_in_session takes in it, what it may reach on the \
+                    network, its size and its limits. Call end_session when done with it.""",
             annotations = @McpAnnotations(
                     title = "Start a session",
                     readOnlyHint = false,
@@ -81,7 +81,9 @@ public class SessionTools {
                     idempotentHint = false,
                     openWorldHint = false))
     public CallToolResult startSession(
-            @McpToolParam(required = false, description = "What the session runs, such as python. "
+            @McpToolParam(required = false, description = "What the session runs and what it may reach "
+                    + "on the network: one of the environments the server's instructions list, such as python. "
+                    + "Pick one with network access when the code must download something, such as a package. "
                     + "python if left out")
                     String environment,
             @McpToolParam(required = false, description = "How big the session is: one of the sizes the "
@@ -204,7 +206,8 @@ public class SessionTools {
     }
 
     private SessionResult resultOf(Session session) {
-        Set<String> languages = properties.environments().getOrDefault(session.getEnvironment(), Set.of());
+        SessionProperties.Environment environment = properties.environments().get(session.getEnvironment());
+        Set<String> languages = environment == null ? Set.of() : environment.languages();
         return SessionResult.of(session, new TreeSet<>(languages), filesUrl(session.getId()));
     }
 

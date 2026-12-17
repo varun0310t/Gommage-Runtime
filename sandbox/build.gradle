@@ -14,12 +14,21 @@ dependencies {
     testImplementation libs.spring.boot.starter.test
 }
 
-// Docker caches the layers, so this takes under a second when nothing changed.
-tasks.register('sandboxImages', Exec) {
-    group = 'build'
-    description = 'Builds the sandbox runtime images with Docker.'
+// Docker caches the layers, so these take under a second when nothing changed.
+tasks.register('sandboxPythonImage', Exec) {
     commandLine 'docker', 'build', '--quiet', '--tag', 'sandbox-python',
             rootProject.layout.projectDirectory.dir('images/python').asFile.path
+}
+
+tasks.register('egressProxyImage', Exec) {
+    commandLine 'docker', 'build', '--quiet', '--tag', 'gommage-egress-proxy',
+            rootProject.layout.projectDirectory.dir('images/egress-proxy').asFile.path
+}
+
+tasks.register('sandboxImages') {
+    group = 'build'
+    description = 'Builds the sandbox runtime image and the session proxy image with Docker.'
+    dependsOn 'sandboxPythonImage', 'egressProxyImage'
 }
 
 // The tests run real containers, so they need the images and a running Docker daemon.

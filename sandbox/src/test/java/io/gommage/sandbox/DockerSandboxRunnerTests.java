@@ -42,7 +42,8 @@ class DockerSandboxRunnerTests {
             64,
             64,
             256,
-            new SandboxProperties.Sessions(Map.of()));
+            new SandboxProperties.Sessions(Map.of()),
+            null);
 
     private static DockerClient docker;
     private static DockerSandboxRunner runner;
@@ -236,6 +237,7 @@ class DockerSandboxRunnerTests {
             assertThat(container.getConfig().getCmd())
                     .containsExactly("timeout", "-s", "KILL", "40", "sh", "-c", "exec python /job/main.py < /job/stdin");
             assertThat(container.getHostConfig().getInit()).isTrue();
+            assertThat(container.getHostConfig().getNetworkMode()).isEqualTo("none");
         } finally {
             runner.kill(jobId);
             job.get(15, TimeUnit.SECONDS);

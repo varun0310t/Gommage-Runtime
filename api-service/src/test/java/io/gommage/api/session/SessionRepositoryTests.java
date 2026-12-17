@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.jobstore.Session;
@@ -13,6 +14,7 @@ import io.gommage.jobstore.WorkerLoad;
 import io.gommage.jobstore.WorkerRepository;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,8 +56,8 @@ class SessionRepositoryTests {
 
     @Test
     void registeringAgainReplacesTheWorkersRow() {
-        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
-        workers.register("w1", "http://localhost:9091", 8, 4096, now);
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now.minusSeconds(60));
+        workers.register("w1", "http://localhost:9091", 8, 4096, NetworkLevel.OFF, now);
 
         Worker worker = workers.findById("w1").orElseThrow();
         assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:9091");
@@ -67,7 +69,7 @@ class SessionRepositoryTests {
 
     @Test
     void aHeartbeatMovesLastSeenForwardAndTellsWhenTheRowIsMissing() {
-        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(10));
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now.minusSeconds(10));
 
         assertThat(workers.heartbeat("w1", now)).isEqualTo(1);
         assertThat(workers.findById("w1").orElseThrow().getLastSeenAt()).isEqualTo(now);
@@ -77,10 +79,10 @@ class SessionRepositoryTests {
 
     @Test
     void placementSkipsStaleAndFullWorkersAndPrefersTheLeastBusy() {
-        workers.register("busy", URL, 4, SESSION_MEMORY_MB, now);
-        workers.register("quiet", URL, 4, SESSION_MEMORY_MB, now);
-        workers.register("full", URL, 1, SESSION_MEMORY_MB, now);
-        workers.register("stale", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
+        workers.register("busy", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now);
+        workers.register("quiet", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now);
+        workers.register("full", URL, 1, SESSION_MEMORY_MB, NetworkLevel.OFF, now);
+        workers.register("stale", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now.minusSeconds(60));
         newSession("busy");
         newSession("busy");
         newSession("quiet");
@@ -89,7 +91,7 @@ class SessionRepositoryTests {
         // An ended session frees its place.
         sessions.end(newSession("quiet").getId(), SessionEndReason.CLOSED, now);
 
-        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.OFF.orWider()))
                 .extracting(
                         WorkerLoad::getId,
                         WorkerLoad::getBaseUrl,
@@ -100,38 +102,82 @@ class SessionRepositoryTests {
 
     @Test
     void placementSkipsWorkersWithoutTheMemoryAndPrefersTheOneWithTheMostLeft() {
-        workers.register("roomy", URL, 8, 4000, now);
-        workers.register("tight", URL, 8, 2000, now);
-        workers.register("used-up", URL, 8, 1000, now);
+        workers.register("roomy", URL, 8, 4000, NetworkLevel.OFF, now);
+        workers.register("tight", URL, 8, 2000, NetworkLevel.OFF, now);
+        workers.register("used-up", URL, 8, 1000, NetworkLevel.OFF, now);
         // 1536 MB used and 2464 MB left: more than tight's 2000, though it has more sessions.
         newSession("roomy");
         newSession("roomy");
         // 768 MB used: a place is left, but not the memory for another.
         newSession("used-up");
 
-        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.OFF.orWider()))
                 .extracting(WorkerLoad::getId)
                 .containsExactly("roomy", "tight");
         // A session that needs 2048 MB fits on roomy only.
-        assertThat(workers.findWithRoom(now.minusSeconds(15), 2048))
+        assertThat(workers.findWithRoom(now.minusSeconds(15), 2048, NetworkLevel.OFF.orWider()))
                 .extracting(WorkerLoad::getId)
                 .containsExactly("roomy");
     }
 
     @Test
-    void aWorkerWithNoSessionsHasRoom() {
-        workers.register("w1", URL, 4, SESSION_MEMORY_MB, now);
+    void placementTakesOnlyWorkersThatGiveTheSessionsNetwork() {
+        workers.register("plain", URL, 8, 8000, NetworkLevel.OFF, now);
+        workers.register("allowlist", URL, 8, 4000, NetworkLevel.ALLOWLIST, now);
+        workers.register("public", URL, 8, 2000, NetworkLevel.PUBLIC, now);
 
-        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB))
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.OFF.orWider()))
+                .extracting(WorkerLoad::getId)
+                .containsExactly("plain", "allowlist", "public");
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.ALLOWLIST.orWider()))
+                .extracting(WorkerLoad::getId)
+                .containsExactly("allowlist", "public");
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.PUBLIC.orWider()))
+                .extracting(WorkerLoad::getId)
+                .containsExactly("public");
+        assertThat(workers.findById("allowlist").orElseThrow().getMaxNetwork()).isEqualTo(NetworkLevel.ALLOWLIST);
+    }
+
+    @Test
+    void whetherAnyLiveWorkerGivesANetworkIsToldApartFromRoom() {
+        workers.register("plain", URL, 8, 8000, NetworkLevel.OFF, now);
+        workers.register("stale", URL, 8, 8000, NetworkLevel.PUBLIC, now.minusSeconds(60));
+
+        assertThat(workers.existsByLastSeenAtAfterAndMaxNetworkIn(now.minusSeconds(15), NetworkLevel.ALLOWLIST.orWider()))
+                .isFalse();
+        workers.register("full", URL, 0, 0, NetworkLevel.ALLOWLIST, now);
+        assertThat(workers.existsByLastSeenAtAfterAndMaxNetworkIn(now.minusSeconds(15), NetworkLevel.ALLOWLIST.orWider()))
+                .isTrue();
+    }
+
+    @Test
+    void aWorkerWithNoSessionsHasRoom() {
+        workers.register("w1", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now);
+
+        assertThat(workers.findWithRoom(now.minusSeconds(15), SMALL_MB, NetworkLevel.OFF.orWider()))
                 .extracting(WorkerLoad::getId, WorkerLoad::getLiveSessions, WorkerLoad::getUsedMemoryMb)
                 .containsExactly(tuple("w1", 0L, 0L));
     }
 
     @Test
-    void aSessionKeepsItsSizeAndTheNumbersItStoodFor() {
-        UUID id = sessions.save(new Session("python", "medium", 1000, 1024, 512, 128, 300, 1800, "w1")).getId();
+    void aSessionKeepsItsNetworkItsSizeAndTheNumbersItStoodFor() {
+        UUID id = sessions.save(new Session(
+                        "python-pip",
+                        NetworkLevel.ALLOWLIST,
+                        List.of("pypi.org", "*.pythonhosted.org"),
+                        "medium",
+                        1000,
+                        1024,
+                        512,
+                        128,
+                        300,
+                        1800,
+                        "w1"))
+                .getId();
 
         Session session = reload(id);
+        assertThat(session.getNetwork()).isEqualTo(NetworkLevel.ALLOWLIST);
+        assertThat(session.getAllowedHosts()).containsExactly("pypi.org", "*.pythonhosted.org");
         assertThat(session.getSize()).isEqualTo("medium");
         assertThat(session.getCpuMillicores()).isEqualTo(1000);
         assertThat(session.getMemoryMb()).isEqualTo(1024);
@@ -209,8 +255,8 @@ class SessionRepositoryTests {
 
     @Test
     void sessionsOnLostWorkersEndAsWorkerLost() {
-        workers.register("alive", URL, 4, SESSION_MEMORY_MB, now);
-        workers.register("lost", URL, 4, SESSION_MEMORY_MB, now.minusSeconds(60));
+        workers.register("alive", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now);
+        workers.register("lost", URL, 4, SESSION_MEMORY_MB, NetworkLevel.OFF, now.minusSeconds(60));
         Session onAlive = newSession("alive");
         Session onLost = newSession("lost");
         sessions.activate(onLost.getId(), "container-1", now.minusSeconds(60));
@@ -229,7 +275,8 @@ class SessionRepositoryTests {
     }
 
     private Session newSession(String workerId) {
-        return sessions.save(new Session("python", "small", 500, 512, 256, 64, 600, 3600, workerId));
+        return sessions.save(
+                new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private Session reload(UUID id) {

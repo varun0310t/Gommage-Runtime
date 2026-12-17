@@ -1,19 +1,24 @@
 package io.gommage.api.session;
 
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
 import io.gommage.jobstore.Session;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
  * endedAt and endReason are null until the session has ended. expiresAt is when it ends at the
- * latest. size is null for a session from before sizes.
+ * latest. size is null for a session from before sizes. allowedHosts is empty unless the network is
+ * ALLOWLIST.
  */
 public record SessionResponse(
         UUID id,
         SessionStatus status,
         String environment,
+        NetworkLevel network,
+        List<String> allowedHosts,
         String size,
         Limits limits,
         Instant createdAt,
@@ -32,6 +37,8 @@ public record SessionResponse(
                 session.getId(),
                 session.getStatus(),
                 session.getEnvironment(),
+                session.getNetwork(),
+                session.getAllowedHosts(),
                 session.getSize(),
                 new Limits(
                         session.getCpuMillicores(),

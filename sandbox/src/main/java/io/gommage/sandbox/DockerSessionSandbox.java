@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Volume;
 import io.gommage.common.session.InvalidWorkspacePathException;
+import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.common.session.WorkspacePaths;
@@ -25,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +45,10 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The container's main process is {@code sleep}, so it stops and removes itself at the end of
  * its lifetime, even when its worker is gone.
+ *
+ * <p>A session with network access gets a sealed network of its own instead of none, shared only
+ * with its own proxy, its one way out. The proxy is started first, and when the session ends both
+ * containers are removed before the network.
  *
  * <p>Files are listed, read and written with {@code docker exec} too, as the container's user.
  * {@code docker cp} cannot be used: it does not see a tmpfs. Working inside the container also
@@ -85,15 +91,22 @@ public final class DockerSessionSandbox implements SessionSandbox {
 
     private final DockerClient docker;
     private final SandboxProperties properties;
+    private final SessionNetworks networks;
+    private final SessionProxies proxies;
 
     private final Map<UUID, Running> sessions = new ConcurrentHashMap<>();
 
-    private record Running(String containerId, String environmentName, Environment environment, Path dir) {
+    /** @param proxyContainerId null for a session without network access */
+    private record Running(
+            String containerId, String proxyContainerId, String environmentName, Environment environment, Path dir) {
     }
 
-    public DockerSessionSandbox(DockerClient docker, SandboxProperties properties) {
+    public DockerSessionSandbox(
+            DockerClient docker, SandboxProperties properties, SessionNetworks networks, SessionProxies proxies) {
         this.docker = docker;
         this.properties = properties;
+        this.networks = networks;
+        this.proxies = proxies;
     }
 
     @Override
@@ -102,14 +115,34 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (environment == null) {
             throw new SandboxException("No session environment named '" + spec.environment() + "' is configured");
         }
+        boolean networked = spec.network() != NetworkLevel.OFF;
+        if (networked && !properties.egress().enabled()) {
+            throw new SandboxException("Session " + spec.sessionId() + " needs " + spec.network()
+                    + " network access, and gommage.sandbox.egress.enabled is off");
+        }
         Path dir = workerDir(spec.workerId()).resolve(spec.sessionId().toString());
         String containerId = null;
         try {
             HostFiles.createReadableDir(dir);
+            String networkMode = ContainerRestrictions.NO_NETWORK;
+            String proxyContainerId = null;
+            List<String> env = List.of();
+            if (networked) {
+                SessionNetworks.SessionNetwork network = networks.create(spec.sessionId(), spec.workerId());
+                proxyContainerId = proxies.start(
+                        spec.sessionId(),
+                        spec.workerId(),
+                        spec.network(),
+                        spec.allowedHosts(),
+                        network,
+                        spec.lifetimeSec());
+                networkMode = network.name();
+                env = proxies.sandboxEnv(network);
+            }
             // The files in /workspace are held in memory, so they get room of their own on top.
             int memoryMb = spec.memoryMb() + spec.workspaceMb();
             HostConfig hostConfig = ContainerRestrictions.hostConfig(
-                            properties, spec.cpuMillicores(), memoryMb, spec.processes())
+                            properties, spec.cpuMillicores(), memoryMb, spec.processes(), networkMode)
                     .withTmpFs(Map.of(
                             "/tmp", "rw,size=" + properties.tmpfsMb() + "m",
                             // Owned by the container's user, the only one who may write there.
@@ -123,6 +156,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .withCmd("sleep", Integer.toString(spec.lifetimeSec()))
                     .withUser(ContainerRestrictions.UNPRIVILEGED_USER)
                     .withWorkingDir(WORKSPACE)
+                    .withEnv(env)
                     .withLabels(Map.of(
                             SESSION_ID_LABEL, spec.sessionId().toString(),
                             WorkerIds.LABEL, spec.workerId()))
@@ -130,16 +164,20 @@ public final class DockerSessionSandbox implements SessionSandbox {
                     .exec()
                     .getId();
             docker.startContainerCmd(containerId).exec();
-            sessions.put(spec.sessionId(), new Running(containerId, spec.environment(), environment, dir));
+            sessions.put(
+                    spec.sessionId(), new Running(containerId, proxyContainerId, spec.environment(), environment, dir));
             return containerId;
         } catch (NotFoundException e) {
-            discard(containerId, dir);
+            discard(spec.sessionId(), containerId, dir);
             throw new SandboxException(
                     "Docker could not find what session " + spec.sessionId() + " needs. Is the image '"
                             + environment.image() + "' built? " + e.getMessage(),
                     e);
+        } catch (SandboxException e) {
+            discard(spec.sessionId(), containerId, dir);
+            throw e;
         } catch (IOException | RuntimeException e) {
-            discard(containerId, dir);
+            discard(spec.sessionId(), containerId, dir);
             throw new SandboxException("Could not start session " + spec.sessionId() + ": " + e.getMessage(), e);
         }
     }
@@ -475,9 +513,14 @@ public final class DockerSessionSandbox implements SessionSandbox {
         if (session == null) {
             return false;
         }
+        // Without its proxy, a networked session has lost its way out: the caller ends it.
+        return isRunning(session.containerId())
+                && (session.proxyContainerId() == null || isRunning(session.proxyContainerId()));
+    }
+
+    private boolean isRunning(String containerId) {
         try {
-            return Boolean.TRUE.equals(
-                    docker.inspectContainerCmd(session.containerId()).exec().getState().getRunning());
+            return Boolean.TRUE.equals(docker.inspectContainerCmd(containerId).exec().getState().getRunning());
         } catch (NotFoundException e) {
             return false;
         }
@@ -489,6 +532,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         // An interrupted thread cannot talk to Docker, and the cleanup has to happen anyway.
         boolean interrupted = Thread.interrupted();
         try {
+            logProxyTrails(Map.of(SESSION_ID_LABEL, sessionId.toString()));
             if (session != null) {
                 removeContainer(session.containerId());
             }
@@ -499,7 +543,9 @@ public final class DockerSessionSandbox implements SessionSandbox {
             } catch (RuntimeException e) {
                 log.warn("Could not look for containers of session {}", sessionId, e);
             }
+            networks.remove(sessionId);
             deleteFolderOf(sessionId);
+            proxies.removeFolder(sessionId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -511,6 +557,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
     public Set<UUID> removeLeftovers(String workerId) {
         Path workerDir = workerDir(workerId);
         Set<UUID> removed = new HashSet<>();
+        logProxyTrails(Map.of(WorkerIds.LABEL, workerId));
         // Both labels: the worker's job containers carry its id too, and they are not this
         // sandbox's to remove.
         List<Container> containers = docker.listContainersCmd()
@@ -531,9 +578,12 @@ public final class DockerSessionSandbox implements SessionSandbox {
                 log.warn("Removed container {} with a session label that is not an id: {}", container.getId(), label);
             }
         }
-        // All of them at once, so also the folders of sessions whose containers are gone already,
-        // such as one that removed itself at the end of its lifetime while this worker was down.
+        // All of them at once, so also the networks and folders of sessions whose containers are
+        // gone already, such as one that removed itself at the end of its lifetime while this
+        // worker was down.
+        networks.removeLeftovers(workerId);
         HostFiles.deleteTree(workerDir);
+        proxies.removeLeftoverFolders(workerId);
         return removed;
     }
 
@@ -558,10 +608,36 @@ public final class DockerSessionSandbox implements SessionSandbox {
         }
     }
 
-    private void discard(String containerId, Path dir) {
+    /** Before the proxies go, so where their sessions went is kept in this worker's log. */
+    private void logProxyTrails(Map<String, String> labels) {
+        Map<String, String> proxyLabels = new HashMap<>(labels);
+        proxyLabels.put(SessionProxies.ROLE_LABEL, SessionProxies.PROXY_ROLE);
+        try {
+            for (Container proxy : containers(proxyLabels)) {
+                String sessionId = proxy.getLabels() == null ? null : proxy.getLabels().get(SESSION_ID_LABEL);
+                if (sessionId != null) {
+                    proxies.logTrail(UUID.fromString(sessionId), proxy.getId());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not look for the proxies labelled {}", labels, e);
+        }
+    }
+
+    private void discard(UUID sessionId, String containerId, Path dir) {
         if (containerId != null) {
             removeContainer(containerId);
         }
+        // Such as a proxy that started.
+        try {
+            for (Container container : containers(Map.of(SESSION_ID_LABEL, sessionId.toString()))) {
+                removeContainer(container.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not look for containers of session {}", sessionId, e);
+        }
+        networks.remove(sessionId);
+        proxies.removeFolder(sessionId);
         HostFiles.deleteTree(dir);
     }
 

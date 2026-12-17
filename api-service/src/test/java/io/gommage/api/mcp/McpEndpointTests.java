@@ -24,7 +24,14 @@ import org.springframework.context.annotation.Import;
 /** With the MCP Java SDK's own client, over HTTP, as an agent would. */
 @SpringBootTest(
         webEnvironment = WebEnvironment.RANDOM_PORT,
-        properties = "gommage.mcp.allowed-origins=http://allowed.example")
+        properties = {
+            "gommage.mcp.allowed-origins=http://allowed.example",
+            "gommage.sessions.environments.python-pip.languages=python,shell",
+            "gommage.sessions.environments.python-pip.network=allowlist",
+            "gommage.sessions.environments.python-pip.allowed-hosts=pypi.org,files.pythonhosted.org",
+            "gommage.sessions.environments.web.languages=python",
+            "gommage.sessions.environments.web.network=public",
+        })
 @Import(TestcontainersConfiguration.class)
 class McpEndpointTests {
 
@@ -52,6 +59,13 @@ class McpEndpointTests {
                             + "large (2 CPU, 2048 MB of memory, 1024 MB of /workspace, 256 processes).")
                     .contains("starts a small session unless it asks for another size")
                     .doesNotContain(McpConfiguration.SIZES)
+                    // The environments, one to a line, from gommage.sessions.environments.
+                    .contains("\npython (python, shell): no network\n")
+                    .contains("\npython-pip (python, shell): only pypi.org and files.pythonhosted.org\n")
+                    .contains("\nweb (python): any public host\n")
+                    .doesNotContain(McpConfiguration.ENVIRONMENTS)
+                    .contains("no network unless a session's environment gives some")
+                    .contains("through a proxy that is already set in HTTP_PROXY and HTTPS_PROXY")
                     .contains("uploads one of up to 1024 MB")
                     .doesNotContain("${");
         }
