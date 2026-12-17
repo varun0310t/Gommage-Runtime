@@ -73,13 +73,31 @@ gommage:
           exec-kinds:
             python: {extension: py, command: [python]}
             shell: {extension: sh, command: [sh]}
+        # The same image. The API's config gives its sessions pypi.org.
+        python-pip:
+          image: sandbox-python
+          exec-kinds:
+            python: {extension: py, command: [python]}
+            shell: {extension: sh, command: [sh]}
     # How sessions reach the internet when their environment lets them. Each networked session gets
     # a sealed network of its own, cut from subnet-pool, and a Squid proxy of its own as its only
     # way out. That needs a Docker that supports gateway_mode_ipv4=isolated, and the
-    # gommage-egress-proxy image (./gradlew sandboxImages): the worker checks both at startup. Off,
-    # any session that needs network access gets 503 here. PUBLIC sessions also need allow-public.
+    # gommage-egress-proxy image (./gradlew sandboxImages): the worker checks both at startup.
+    # GOMMAGE_SANDBOX_EGRESS_ENABLED=false turns it off: any session that needs network access then
+    # gets 503 here. The rest are the defaults.
     egress:
-      enabled: false
-      allow-public: false
-      # Must not overlap the LAN or a VPN. Each session takes a /28.
-      subnet-pool: 10.250.0.0/16
+      enabled: true
+      # Also PUBLIC sessions. Anything their sandbox can read could then leave, from this machine's IP.
+      # allow-public: false
+      # Must not overlap the LAN or a VPN. Each session takes a /28 of it.
+      # subnet-pool: 10.250.0.0/16
+      # subnet-prefix: 28
+      # The network every proxy on this Docker shares as its way out. Created if it is missing.
+      # network: gommage-egress
+      # proxy-image: gommage-egress-proxy
+      # proxy-port: 3128
+      # proxy-memory-mb: 64
+      # Connections open at once through one session's proxy.
+      # max-connections: 32
+      # Addresses or CIDRs to refuse on top of the private ranges, such as a server's own public IP.
+      # deny: []

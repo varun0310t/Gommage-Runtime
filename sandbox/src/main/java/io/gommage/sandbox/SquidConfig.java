@@ -44,8 +44,15 @@ final class SquidConfig {
      * @param hosts already checked by {@link io.gommage.common.session.AllowedHosts}
      * @param listenIp the proxy's address on the session network only
      * @param extraDeny addresses or CIDRs, already checked
+     * @param maxConnections open at once from the sandbox, the proxy's only client
      */
-    static String render(NetworkLevel level, List<String> hosts, String listenIp, int port, List<String> extraDeny) {
+    static String render(
+            NetworkLevel level,
+            List<String> hosts,
+            String listenIp,
+            int port,
+            List<String> extraDeny,
+            int maxConnections) {
         if (level == NetworkLevel.OFF) {
             throw new IllegalArgumentException("A session without network access has no proxy");
         }
@@ -53,6 +60,9 @@ final class SquidConfig {
         blocked.addAll(extraDeny);
         StringBuilder conf = new StringBuilder();
         conf.append("http_port ").append(listenIp).append(':').append(port).append('\n');
+        // The sandbox is the proxy's only client, so this caps the whole session. Squid refuses a
+        // connection only once more than this many are open already, so it lets one more through.
+        conf.append("client_ip_max_connections ").append(maxConnections - 1).append('\n');
         conf.append("""
                 pid_filename none
                 cache deny all

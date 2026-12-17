@@ -47,12 +47,16 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /**
  * Needs Docker, and the sandbox-python and gommage-egress-proxy images, which the Gradle test task
  * builds first. Session network access is on, and needs a Docker that supports the isolated
  * gateway mode. Creates the shared gommage-egress network if it is missing, as a worker would.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class DockerSessionSandboxTests {
 
     private static final String WORKER = "session-test-worker";
@@ -70,7 +74,7 @@ class DockerSessionSandboxTests {
     private static final String EGRESS_NETWORK = "gommage-egress";
 
     private static final SandboxProperties PROPERTIES = properties(new SandboxProperties.Egress(
-            true, false, POOL, 28, EGRESS_NETWORK, "gommage-egress-proxy", 3128, 64, List.of()));
+            true, false, POOL, 28, EGRESS_NETWORK, "gommage-egress-proxy", 3128, 64, List.of(), 32));
 
     private static DockerClient docker;
     private static SessionNetworks networks;
@@ -726,7 +730,7 @@ class DockerSessionSandboxTests {
         UUID session = UUID.randomUUID();
         started.add(session);
         DockerSessionSandbox noProxyImage = sandbox(properties(new SandboxProperties.Egress(
-                true, false, POOL, 28, EGRESS_NETWORK, "gommage-no-such-image", 3128, 64, List.of())));
+                true, false, POOL, 28, EGRESS_NETWORK, "gommage-no-such-image", 3128, 64, List.of(), 32)));
 
         assertThatThrownBy(() -> noProxyImage.start(networkedSpec(session, WORKER)))
                 .isInstanceOf(SandboxException.class)
@@ -739,7 +743,7 @@ class DockerSessionSandboxTests {
     @Test
     void aMissingProxyImageIsFoundBeforeAnySessionNeedsIt() {
         SessionProxies proxies = new SessionProxies(docker, properties(new SandboxProperties.Egress(
-                true, false, POOL, 28, EGRESS_NETWORK, "gommage-no-such-image", 3128, 64, List.of())));
+                true, false, POOL, 28, EGRESS_NETWORK, "gommage-no-such-image", 3128, 64, List.of(), 32)));
 
         assertThatThrownBy(proxies::checkImage)
                 .isInstanceOf(IllegalStateException.class)
@@ -772,6 +776,59 @@ class DockerSessionSandboxTests {
                 // Never created.
             }
         }
+    }
+
+    @Test
+    void aSessionCannotOpenMoreConnectionsThroughItsProxyThanItsLimit() throws Exception {
+        UUID session = UUID.randomUUID();
+        started.add(session);
+        DockerSessionSandbox twoConnections = sandbox(properties(new SandboxProperties.Egress(
+                true, false, POOL, 28, EGRESS_NETWORK, "gommage-egress-proxy", 3128, 64, List.of(), 2)));
+        twoConnections.start(networkedSpec(session, WORKER));
+
+        SandboxResult result = twoConnections.exec(session, new ExecSpec(UUID.randomUUID(), "python", """
+                import os, socket, time
+                from urllib.parse import urlsplit
+                proxy = urlsplit(os.environ['HTTPS_PROXY'])
+                def ask():
+                    with socket.create_connection((proxy.hostname, proxy.port), timeout=5) as connection:
+                        connection.sendall(b'CONNECT example.com:443 HTTP/1.1\\r\\nHost: example.com:443\\r\\n\\r\\n')
+                        try:
+                            return 'answered' if connection.recv(100) else 'closed'
+                        except OSError:
+                            return 'closed'
+                held = [socket.create_connection((proxy.hostname, proxy.port), timeout=5) for _ in range(2)]
+                time.sleep(0.5)
+                print(ask())
+                for connection in held:
+                    connection.close()
+                time.sleep(0.5)
+                print(ask())
+                """, null, 30));
+
+        assertThat(result.stdout()).as(result.stderr()).isEqualTo("closed\nanswered\n");
+    }
+
+    @Test
+    void endingASessionCopiesWhereItWentIntoTheWorkersLog(CapturedOutput output) throws Exception {
+        UUID session = startNetworked(WORKER);
+        probe(session, List.of("CONNECT example.com:443"));
+
+        sandbox.destroy(session);
+
+        // ABORTED: the probe hangs up as soon as it has the status.
+        assertThat(output.getOut()).containsPattern(
+                "Session " + session + " egress: [0-9.]+ [0-9.]+ TCP_DENIED(_ABORTED)?/403 CONNECT example.com:443 -");
+    }
+
+    @Test
+    void aRestartedWorkerCopiesWhereItsLeftoverSessionsWentIntoItsLog(CapturedOutput output) throws Exception {
+        UUID session = startNetworked(WORKER);
+        probe(session, List.of("CONNECT example.com:443"));
+
+        sandbox(PROPERTIES).removeLeftovers(WORKER);
+
+        assertThat(output.getOut()).contains("Session " + session + " egress: ").contains("CONNECT example.com:443");
     }
 
     // ---- through the proxy to the internet, when this machine has it --------------------------
@@ -1175,7 +1232,7 @@ class DockerSessionSandboxTests {
 
     private static SessionNetworks egressNetworks(String name) {
         return new SessionNetworks(docker, new SandboxProperties.Egress(
-                true, false, POOL, 28, name, "gommage-egress-proxy", 3128, 64, List.of()));
+                true, false, POOL, 28, name, "gommage-egress-proxy", 3128, 64, List.of(), 32));
     }
 
     private static List<String> proxyFolders() throws IOException {

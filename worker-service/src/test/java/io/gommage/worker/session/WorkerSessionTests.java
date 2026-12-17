@@ -100,6 +100,8 @@ class WorkerSessionTests {
                 () -> Path.of("build", "test-session-jobs").toAbsolutePath().toString());
         // An environment whose image does not exist, to see what a container that cannot start does.
         registry.add("gommage.sandbox.sessions.environments.broken.image", () -> "gommage-no-such-image");
+        // So a networked session's 503 can be seen. EgressContractTests starts networked sessions.
+        registry.add("gommage.sandbox.egress.enabled", () -> false);
     }
 
     @LocalServerPort

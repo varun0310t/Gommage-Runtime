@@ -56,8 +56,8 @@ class WorkerRegistrationTests {
 
         assertThat(worker.getBaseUrl()).isEqualTo("http://localhost:" + port);
         assertThat(worker.getMaxSessions()).isEqualTo(8);
-        // Egress is off, so the API sends this worker no session that needs network access.
-        assertThat(worker.getMaxNetwork()).isEqualTo(NetworkLevel.OFF);
+        // As shipped: allowlists, but not the public internet.
+        assertThat(worker.getMaxNetwork()).isEqualTo(NetworkLevel.ALLOWLIST);
     }
 
     @ParameterizedTest
@@ -70,7 +70,7 @@ class WorkerRegistrationTests {
     void theWorkerRegistersTheWidestNetworkItsEgressSettingsGive(
             boolean enabled, boolean allowPublic, NetworkLevel expected) {
         SandboxProperties.Egress egress = new SandboxProperties.Egress(
-                enabled, allowPublic, "10.250.0.0/16", 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of());
+                enabled, allowPublic, "10.250.0.0/16", 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of(), 32);
 
         assertThat(WorkerRegistration.maxNetwork(egress)).isEqualTo(expected);
     }

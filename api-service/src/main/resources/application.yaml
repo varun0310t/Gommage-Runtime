@@ -124,6 +124,11 @@ gommage:
     environments:
       python:
         languages: [python, shell]
+      # For pip install. Only pure-Python packages work: /workspace does not run compiled code.
+      python-pip:
+        languages: [python, shell]
+        network: allowlist
+        allowed-hosts: [pypi.org, files.pythonhosted.org]
     # What a session can be started at, in any environment. memory-mb is for its programs.
     # /workspace is held in memory too, so a session takes memory-mb plus workspace-mb of its
     # worker's memory.

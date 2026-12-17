@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -531,6 +532,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
         // An interrupted thread cannot talk to Docker, and the cleanup has to happen anyway.
         boolean interrupted = Thread.interrupted();
         try {
+            logProxyTrails(Map.of(SESSION_ID_LABEL, sessionId.toString()));
             if (session != null) {
                 removeContainer(session.containerId());
             }
@@ -555,6 +557,7 @@ public final class DockerSessionSandbox implements SessionSandbox {
     public Set<UUID> removeLeftovers(String workerId) {
         Path workerDir = workerDir(workerId);
         Set<UUID> removed = new HashSet<>();
+        logProxyTrails(Map.of(WorkerIds.LABEL, workerId));
         // Both labels: the worker's job containers carry its id too, and they are not this
         // sandbox's to remove.
         List<Container> containers = docker.listContainersCmd()
@@ -602,6 +605,22 @@ public final class DockerSessionSandbox implements SessionSandbox {
             workerDirs.forEach(workerDir -> HostFiles.deleteTree(workerDir.resolve(sessionId.toString())));
         } catch (IOException | UncheckedIOException e) {
             log.warn("Could not look for the folder of session {}", sessionId, e);
+        }
+    }
+
+    /** Before the proxies go, so where their sessions went is kept in this worker's log. */
+    private void logProxyTrails(Map<String, String> labels) {
+        Map<String, String> proxyLabels = new HashMap<>(labels);
+        proxyLabels.put(SessionProxies.ROLE_LABEL, SessionProxies.PROXY_ROLE);
+        try {
+            for (Container proxy : containers(proxyLabels)) {
+                String sessionId = proxy.getLabels() == null ? null : proxy.getLabels().get(SESSION_ID_LABEL);
+                if (sessionId != null) {
+                    proxies.logTrail(UUID.fromString(sessionId), proxy.getId());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not look for the proxies labelled {}", labels, e);
         }
     }
 

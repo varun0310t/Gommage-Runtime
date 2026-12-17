@@ -75,6 +75,7 @@ public record SandboxProperties(
      * @param subnetPrefix the size of each session's subnet. A /28 holds 14 addresses.
      * @param deny addresses or CIDRs the proxies refuse, on top of the private ranges they always
      *     refuse, such as a server's own public IP
+     * @param maxConnections open at once through one session's proxy
      */
     public record Egress(
             @DefaultValue("false") boolean enabled,
@@ -85,13 +86,14 @@ public record SandboxProperties(
             @DefaultValue("gommage-egress-proxy") String proxyImage,
             @DefaultValue("3128") int proxyPort,
             @DefaultValue("64") int proxyMemoryMb,
-            @DefaultValue List<String> deny) {
+            @DefaultValue List<String> deny,
+            @DefaultValue("32") int maxConnections) {
 
         static final String DEFAULT_SUBNET_POOL = "10.250.0.0/16";
 
         /** The defaults, for code that builds its properties by hand. */
         static final Egress DISABLED = new Egress(
-                false, false, DEFAULT_SUBNET_POOL, 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of());
+                false, false, DEFAULT_SUBNET_POOL, 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of(), 32);
 
         public Egress {
             Ipv4Subnet pool;
@@ -120,6 +122,10 @@ public record SandboxProperties(
             if (proxyMemoryMb < 16) {
                 throw new IllegalArgumentException(
                         "gommage.sandbox.egress.proxy-memory-mb must be at least 16, but was: " + proxyMemoryMb);
+            }
+            if (maxConnections < 1) {
+                throw new IllegalArgumentException(
+                        "gommage.sandbox.egress.max-connections must be at least 1, but was: " + maxConnections);
             }
             deny = deny == null ? List.of() : List.copyOf(deny);
             for (String entry : deny) {

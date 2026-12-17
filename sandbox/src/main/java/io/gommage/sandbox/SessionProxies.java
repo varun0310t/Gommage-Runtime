@@ -2,6 +2,7 @@ package io.gommage.sandbox;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
@@ -47,7 +48,13 @@ public final class SessionProxies {
     private static final long POLL_MILLIS = 100;
     private static final int LOG_LINES_IN_ERRORS = 20;
 
+    /** Squid's access log is its stdout. Docker keeps at most 8 MB of it. */
+    private static final int TRAIL_LINES = 2000;
+
     private static final Logger log = LoggerFactory.getLogger(SessionProxies.class);
+
+    /** Where each session went, so a report about this host's IP can be traced to a session. */
+    private static final Logger trail = LoggerFactory.getLogger("io.gommage.sandbox.egress");
 
     private final DockerClient docker;
     private final SandboxProperties properties;
@@ -79,7 +86,8 @@ public final class SessionProxies {
             HostFiles.createReadableDir(dir);
             HostFiles.writeReadableFile(
                     dir.resolve("squid.conf"),
-                    SquidConfig.render(level, hosts, network.proxyIp(), egress.proxyPort(), egress.deny()));
+                    SquidConfig.render(
+                            level, hosts, network.proxyIp(), egress.proxyPort(), egress.deny(), egress.maxConnections()));
         } catch (IOException e) {
             throw new SandboxException("Could not write the proxy config of session " + sessionId + ": " + e.getMessage(), e);
         }
@@ -130,6 +138,21 @@ public final class SessionProxies {
                 "NODE_USE_ENV_PROXY=1");
     }
 
+    /**
+     * Copies the end of the proxy's access log into this worker's log, one line per request, such as
+     * "1734270000.123 10.250.0.1 TCP_DENIED/403 CONNECT example.com:443 -". Called before the proxy
+     * is removed. Failing is only a warning: the session is ended all the same.
+     */
+    void logTrail(UUID sessionId, String containerId) {
+        try {
+            logOf(containerId, false, TRAIL_LINES)
+                    .lines()
+                    .forEach(line -> trail.info("Session {} egress: {}", sessionId, line));
+        } catch (RuntimeException e) {
+            log.warn("Could not read the access log of the proxy of session {}", sessionId, e);
+        }
+    }
+
     /** Session ids are unique, so the folder can be found without knowing the worker. */
     void removeFolder(UUID sessionId) {
         Path proxiesDir = properties.jobsDir().resolve("proxies");
@@ -161,7 +184,7 @@ public final class SessionProxies {
     private void awaitReady(UUID sessionId, String containerId) throws SandboxException {
         long deadline = System.currentTimeMillis() + READY_TIMEOUT_MILLIS;
         while (true) {
-            String output = logOf(containerId);
+            String output = logOf(containerId, true, null);
             if (output.contains(READY_LINE)) {
                 return;
             }
@@ -181,16 +204,14 @@ public final class SessionProxies {
         }
     }
 
-    /** Squid writes little before it listens, so all of it is read each time. */
-    private String logOf(String containerId) {
+    /** @param tail the last lines only, or null for all of it */
+    private String logOf(String containerId, boolean withStderr, Integer tail) {
         // Written by docker-java's thread.
         StringBuffer output = new StringBuffer();
+        LogContainerCmd command = docker.logContainerCmd(containerId).withStdOut(true).withStdErr(withStderr);
+        command = tail == null ? command.withTailAll() : command.withTail(tail);
         try {
-            docker.logContainerCmd(containerId)
-                    .withStdOut(true)
-                    .withStdErr(true)
-                    .withTailAll()
-                    .exec(new ResultCallback.Adapter<Frame>() {
+            command.exec(new ResultCallback.Adapter<Frame>() {
                         @Override
                         public void onNext(Frame frame) {
                             if (frame.getPayload() != null) {
@@ -198,7 +219,7 @@ public final class SessionProxies {
                             }
                         }
                     })
-                    .awaitCompletion(5, TimeUnit.SECONDS);
+                    .awaitCompletion(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

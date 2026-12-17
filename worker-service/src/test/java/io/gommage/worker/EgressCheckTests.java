@@ -74,6 +74,6 @@ class EgressCheckTests {
                 256,
                 new SandboxProperties.Sessions(Map.of()),
                 new SandboxProperties.Egress(
-                        egressEnabled, false, "10.250.0.0/16", 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of()));
+                        egressEnabled, false, "10.250.0.0/16", 28, "gommage-egress", "gommage-egress-proxy", 3128, 64, List.of(), 32));
     }
 }

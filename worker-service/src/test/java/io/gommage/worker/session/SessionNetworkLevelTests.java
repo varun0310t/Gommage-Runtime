@@ -100,7 +100,7 @@ class SessionNetworkLevelTests {
                         "gommage-egress-proxy",
                         3128,
                         64,
-                        List.of()));
+                        List.of(), 32));
         WorkerProperties workerProperties = new WorkerProperties(
                 WORKER_ID, 1, null, 8, 3072, Duration.ofSeconds(5), Duration.ofSeconds(30), 4);
         return new Sessions(sandbox, mock(SessionRepository.class), sandboxProperties, workerProperties);

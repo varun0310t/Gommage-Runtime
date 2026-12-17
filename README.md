@@ -7,7 +7,7 @@ You need Java 25 and Docker. Each line that starts a service keeps running, so u
 
 ```bash
 docker compose up -d                              # PostgreSQL and Kafka
-docker build -t sandbox-python images/python      # runtime image for Python jobs
+./gradlew sandboxImages                           # the Python sandbox image and the session proxy image
 ./gradlew :api-service:bootRun                    # API on http://localhost:8080
 ./gradlew :worker-service:bootRun                 # a worker, which runs the jobs
 ```
@@ -86,7 +86,8 @@ Only files carry over. Each exec is a new process that starts in `/workspace`: t
 
 ```bash
 curl localhost:8080/api/v1/sessions/environments
-# [{"name":"python","languages":["python","shell"],"network":"OFF","allowedHosts":[]}]
+# [{"name":"python","languages":["python","shell"],"network":"OFF","allowedHosts":[]},
+#  {"name":"python-pip","languages":["python","shell"],"network":"ALLOWLIST","allowedHosts":["pypi.org","files.pythonhosted.org"]}]
 
 curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' \
   -d '{"environment": "python", "size": "medium", "limits": {"idleTimeoutSec": 300}}'
@@ -116,7 +117,7 @@ curl -X DELETE localhost:8080/api/v1/sessions/<session id>    # 204: ends it and
 - An exec takes `language` (`python` or `shell` in the `python` environment), `code`, and optionally `stdin` and `timeoutSec`.
 - Execs to one session run one at a time, in the order they came. An exec sent while another runs waits for its turn. With one running and 4 waiting, the next gets 429.
 - A process an exec starts in the background keeps running after the exec has answered, until the session ends.
-- A session container has the same restrictions as a job's: no network, a read-only filesystem apart from `/workspace` and `/tmp`, an unprivileged user, and limits on memory, CPU, processes and open files.
+- A session container has the same restrictions as a job's: a read-only filesystem apart from `/workspace` and `/tmp`, an unprivileged user, limits on memory, CPU, processes and open files, and no network unless its environment gives some (see [Internet access](#internet-access)).
 
 ### Sizes
 
@@ -161,6 +162,69 @@ curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png
 - A file request does not wait for a running exec, so a file an exec is still writing is read as it is at that moment. Like an exec, a file request keeps the session from going idle.
 - Errors: 400 for a path that breaks the rules (absolute, with a `..` in it, or longer than 1,024 characters) or a folder in the way of an upload, 404 for a missing file or a folder, 409 for a session that has ended or is still starting, and 413 for an upload that is too large.
 - The files go when the session ends. Download what you need first.
+
+### Internet access
+
+A session has no network unless its environment gives it some. The environment decides, not the request, so an agent cannot widen its own access.
+
+| `network` | What the session's code can reach |
+|---|---|
+| `OFF`, the default | Nothing: the container has no network at all. |
+| `ALLOWLIST` | Only the environment's `allowed-hosts`, on ports 80 and 443. |
+| `PUBLIC` | Any public host, on ports 80 and 443. |
+
+The shipped `python-pip` environment can reach PyPI:
+
+```bash
+curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' -d '{"environment": "python-pip"}'
+# 201 {"id":"<session id>","status":"ACTIVE","environment":"python-pip","network":"ALLOWLIST",
+#      "allowedHosts":["pypi.org","files.pythonhosted.org"], ...}
+
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+  -d '{"language": "shell", "code": "pip install --quiet tabulate && python -c \"import tabulate\"", "timeoutSec": 60}'
+# {"status":"SUCCEEDED","failureReason":null,"exitCode":0, ...}
+```
+
+Each networked session gets a Docker network of its own with no way out: it is internal, and has no gateway, so not even the Docker host has an address on it. On that network the session also gets a [Squid](https://www.squid-cache.org) proxy of its own, its only way out. The proxy refuses every host the session may not reach, and every address in a private, loopback, link-local, CGNAT or reserved range. That covers the Docker host, `host.docker.internal`, cloud metadata at `169.254.169.254`, other sessions and the LAN, on every level. It checks a name against the allowlist before it looks the name up, so code cannot send data out inside DNS lookups of names it makes up.
+
+- What works: whatever uses the `HTTP_PROXY` and `HTTPS_PROXY` variables, which are already set in the session. That includes `pip`, `requests`, `urllib`, `git` over HTTPS, Node's `fetch`, and `curl` in an image that has it.
+- What does not: ports other than 80 and 443, `git` over SSH, raw sockets, DNS lookups, and IPv6.
+- `pip install` puts packages in `/workspace/.local`. Only pure-Python ones work, because `/workspace` does not run compiled code (it is mounted `noexec`), and a package's commands run as `python -m <module>`. Put packages with compiled parts in the environment's image.
+- An environment's hosts are set in the API's `application.yaml`, under `gommage.sessions.environments`. A host is a name such as `pypi.org`, or `*.example.com` for every name under `example.com` and `example.com` itself. An `ALLOWLIST` environment needs at least one host.
+- A worker gives sessions network access only if its own settings allow it, and tells the API which levels it gives, so the API places networked sessions only on such workers. With none, creating one gets 503: `No worker can give a python-pip session network access right now`.
+- When a session ends, the end of its proxy's access log goes into the worker's log, one line per request, from the logger `io.gommage.sandbox.egress`. A complaint about traffic from your IP address can then be traced to a session:
+
+  ```
+  Session <session id> egress: 1797501515.754 10.250.0.1 TCP_DENIED/403 CONNECT example.com:443 -
+  ```
+
+What each level does not protect against:
+
+- `ALLOWLIST` does not stop data from being uploaded to an allowed host where anyone can have an account, such as GitHub or a package index. Keep the lists short, and put what you can in the image instead.
+- With `PUBLIC`, anything the sandbox can read can leave, and any abuse comes from your IP address. Workers refuse `PUBLIC` sessions unless `allow-public` is on.
+
+The worker's settings, under `gommage.sandbox.egress` in its `application.yaml`:
+
+| Setting | Default | |
+|---|---|---|
+| `enabled` | `true` | Off (`GOMMAGE_SANDBOX_EGRESS_ENABLED=false`): no session gets network access on this worker. |
+| `allow-public` | `false` | Also `PUBLIC` sessions. |
+| `subnet-pool` | `10.250.0.0/16` | Where the sessions' networks come from, a `/28` (`subnet-prefix`) each. Must not overlap the LAN or a VPN. |
+| `max-connections` | 32 | Connections open at once through one session's proxy. |
+| `proxy-memory-mb` | 64 | Each proxy's memory. |
+| `deny` | none | Addresses or CIDRs to refuse on top of the private ranges, such as a server's own public IP. |
+
+With `enabled` on, a worker needs:
+
+- A Docker that can make a network with no gateway (`com.docker.network.bridge.gateway_mode_ipv4=isolated`). The worker checks this when it starts, and does not start without it.
+- The `gommage-egress-proxy` image, built by `./gradlew sandboxImages`.
+- The `gommage-egress` network, the proxies' way out, which the worker creates if it is missing. Every worker on that Docker shares it, and none removes it.
+
+On a Linux server, before you turn it on:
+
+- Add the server's own public IP to `deny`.
+- Add a firewall rule as a second wall behind the sealed networks, such as `iptables -I DOCKER-USER -s 10.250.0.0/16 ! -d 10.250.0.0/16 -j DROP`, which drops anything leaving the session networks except to each other's proxies.
+- Run `./gradlew :worker-service:test --tests '*EgressContractTests'` there. It starts real sessions and checks every one of these promises from inside them.
 
 ### Limits
 
@@ -218,6 +282,18 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 - Only silent workers are caught. A job stuck on a worker that is still alive, such as in a Docker call that never returns, stays `RUNNING`.
 - The API compares heartbeat times with its own clock, so the clocks of the machines have to agree within a few seconds.
 
+Of network access:
+
+- `ALLOWLIST` trusts everyone who can have an account on an allowed host: data can be uploaded there.
+- With `PUBLIC`, a name whose DNS answer changes between the proxy's check and its connection could slip through to an address it refuses. Only turn on `PUBLIC` on a machine you trust, until the worker's port has a secret.
+- A networked session's proxy uses up to 64 MB more, which `session-memory-mb` does not count. With 8 networked sessions that is 512 MB.
+- There is no bandwidth or request-rate limit, only the cap on connections.
+- A connection still open through the proxy when the session ends is not in the worker's log.
+- A session's network access is fixed when it starts.
+- A networked session takes about half a second longer to start, for its proxy.
+- Network access has only been measured on Docker Desktop. A Linux server differs: its gateways are the host itself, and `host.docker.internal` does not exist. Run the contract test there first.
+- Jobs (`run_code`) never get network access.
+
 ## Using it from an AI agent (MCP)
 
 The API also offers jobs and sessions as tools over [MCP](https://modelcontextprotocol.io), the protocol AI agents such as Claude Code use to find and call tools. The endpoint is `/mcp`, on the API's port. To add it to Claude Code:
@@ -232,7 +308,7 @@ The agent then has seven tools:
 |---|---|
 | `run_code` | Runs code once in a new sandbox, as `POST /api/v1/jobs` does, and answers when it has ended: `status`, `exitCode`, `stdout` and `stderr`. A run that has not ended after 50 seconds comes back with its `jobId` and its status so far. |
 | `get_job` | A job's status, and its result once it has ended. For a run that `run_code` stopped waiting for. |
-| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, its size and limits, and its `filesUrl`. Every argument is optional: the session is a `small` one in `python` unless the agent asks for another size or environment. |
+| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, what it may reach on the network, its size and limits, and its `filesUrl`. Every argument is optional: the session is a `small` one in `python` unless the agent asks for another size or environment. |
 | `run_in_session` | Runs code in a session's `/workspace`, as an exec does, and answers when it has ended. |
 | `end_session` | Ends a session and removes its container. A session that has already ended stays as it is. |
 | `list_files` | Lists the files in a session's `/workspace`, as `GET /api/v1/sessions/{id}/files` does. |
@@ -245,7 +321,7 @@ run_code {"language": "python", "code": "print(2 + 2)"}
 
 - The tools check their arguments with the same rules and limits as the REST API. A mistake comes back as a tool error with the API's message, such as `Unsupported language 'ruby'. Supported: [python]`, so the agent can fix its call and try again. A program that fails is not a tool error: the answer says `FAILED` and why.
 - A file's bytes do not go through the model unless it should see them. `filesUrl`, such as `http://localhost:8080/api/v1/sessions/<id>/files`, is where the agent downloads and uploads files from its own shell: `curl -o plot.png <filesUrl>/plot.png` and `curl -T sales.csv <filesUrl>/data/sales.csv`.
-- When the agent connects, the server tells it what a sandbox is: no network, the folders it can write to, and the limits. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings, and the list of sizes from `gommage.sessions.sizes`.
+- When the agent connects, the server tells it what a sandbox is: the folders it can write to, the limits, and how network access works. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings, the list of sizes from `gommage.sessions.sizes`, and one line per environment from `gommage.sessions.environments`, such as `python-pip (python, shell): only pypi.org and files.pythonhosted.org`.
 - Every MCP request stands alone, so any API instance can answer it and an API restart loses nothing. A plain JSON-RPC request works without a handshake first:
 
 ```bash

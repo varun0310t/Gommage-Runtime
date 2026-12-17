@@ -46,15 +46,28 @@ class SandboxPropertiesTests {
     }
 
     @Test
-    void sessionsGetNoNetworkAccessUnlessEgressIsTurnedOn() {
+    void theShippedWorkerGivesAllowlistAccessButNotThePublicInternet() {
         runner.run(context -> {
             SandboxProperties.Egress egress = context.getBean(SandboxProperties.class).egress();
-            assertThat(egress.enabled()).isFalse();
+            assertThat(egress.enabled()).isTrue();
             assertThat(egress.allowPublic()).isFalse();
             assertThat(egress.subnetPool()).isEqualTo("10.250.0.0/16");
             assertThat(egress.subnetPrefix()).isEqualTo(28);
+            assertThat(egress.maxConnections()).isEqualTo(32);
             assertThat(egress.deny()).isEmpty();
         });
+    }
+
+    @Test
+    void egressCanBeTurnedOff() {
+        runner.withPropertyValues("gommage.sandbox.egress.enabled=false")
+                .run(context -> assertThat(context.getBean(SandboxProperties.class).egress().enabled()).isFalse());
+    }
+
+    @Test
+    void everyEnvironmentTheApiShipsHasAnImageHere() {
+        runner.run(context -> assertThat(context.getBean(SandboxProperties.class).sessions().environments())
+                .containsOnlyKeys("python", "python-pip"));
     }
 
     @Test
@@ -89,6 +102,7 @@ class SandboxPropertiesTests {
         "deny[0]=10.0.0.0/33",
         "proxy-port=80",
         "proxy-memory-mb=8",
+        "max-connections=0",
     })
     void anEgressSettingThatBreaksItsRuleStopsTheApplicationFromStarting(String settings) {
         String[] values = Arrays.stream(settings.split(";"))
