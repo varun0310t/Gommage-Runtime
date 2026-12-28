@@ -1,5 +1,6 @@
 package io.gommage.api.mcp;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.job.JobService;
 import io.gommage.api.job.SubmitJobRequest;
 import io.gommage.jobstore.Job;
@@ -63,8 +64,9 @@ public class JobTools {
         SubmitJobRequest request = new SubmitJobRequest(
                 language, code, stdin, new SubmitJobRequest.Limits(cpuMillicores, memoryMb, timeoutSec));
         return results.answer(() -> {
-            Job job = jobService.submit(results.validated(request));
-            return JobResult.of(waitForEnd(job));
+            Caller caller = Caller.current();
+            Job job = jobService.submit(caller, results.validated(request));
+            return JobResult.of(waitForEnd(caller, job));
         });
     }
 
@@ -80,14 +82,15 @@ public class JobTools {
                     idempotentHint = true,
                     openWorldHint = false))
     public CallToolResult getJob(@McpToolParam(description = "The jobId that run_code answered with") String jobId) {
-        return results.answer(() -> JobResult.of(jobService.get(ToolResults.uuid("jobId", jobId))));
+        return results.answer(
+                () -> JobResult.of(jobService.get(Caller.current(), ToolResults.uuid("jobId", jobId))));
     }
 
     /**
      * Returns the job as last read, ended or not, once gommage.mcp.max-wait has passed. Holding the
      * HTTP request open meanwhile costs little: a sleeping virtual thread holds no OS thread.
      */
-    private Job waitForEnd(Job job) {
+    private Job waitForEnd(Caller caller, Job job) {
         long deadline = System.nanoTime() + properties.maxWait().toNanos();
         while (!job.getStatus().isFinal() && System.nanoTime() - deadline < 0) {
             try {
@@ -97,7 +100,7 @@ public class JobTools {
                 Thread.currentThread().interrupt();
                 break;
             }
-            job = jobService.get(job.getId());
+            job = jobService.get(caller, job.getId());
         }
         return job;
     }

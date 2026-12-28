@@ -9,6 +9,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.messaging.JobPublisher;
 import io.gommage.api.messaging.QueueUnavailableException;
 import io.gommage.common.job.JobStatus;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
 class JobServiceTests {
 
     private static final UUID ID = UUID.randomUUID();
+    private static final Caller CALLER = new Caller(UUID.randomUUID(), "claude-code");
 
     private final JobRepository jobs = mock(JobRepository.class);
     private final JobPublisher publisher = mock(JobPublisher.class);
@@ -39,7 +41,7 @@ class JobServiceTests {
         when(jobs.save(any(Job.class))).thenReturn(saved);
         doThrow(new QueueUnavailableException("broker down", null)).when(publisher).publishJob(ID);
 
-        assertThatThrownBy(() -> service.submit(new SubmitJobRequest("python", "print(1)", null, null)))
+        assertThatThrownBy(() -> service.submit(CALLER, new SubmitJobRequest("python", "print(1)", null, null)))
                 .isInstanceOf(QueueUnavailableException.class);
 
         // Otherwise the job would stay QUEUED for ever, with no message to bring a worker to it.
@@ -49,20 +51,20 @@ class JobServiceTests {
     @Test
     void aJobIsStillCancelledWhenTheWorkersCannotBeTold() {
         Job cancelled = jobWith(JobStatus.CANCELLED);
-        when(jobs.findById(ID)).thenReturn(Optional.of(cancelled));
+        when(jobs.findByIdAndAccountId(ID, CALLER.accountId())).thenReturn(Optional.of(cancelled));
         when(jobs.cancel(any(UUID.class), any(Instant.class))).thenReturn(1);
         doThrow(new QueueUnavailableException("broker down", null)).when(publisher).publishCancel(ID);
 
-        assertThat(service.cancel(ID).getStatus()).isEqualTo(JobStatus.CANCELLED);
+        assertThat(service.cancel(CALLER, ID).getStatus()).isEqualTo(JobStatus.CANCELLED);
     }
 
     @Test
     void theWorkersAreNotToldAboutACancelThatDidNotHappen() {
         Job finished = jobWith(JobStatus.SUCCEEDED);
-        when(jobs.findById(ID)).thenReturn(Optional.of(finished));
+        when(jobs.findByIdAndAccountId(ID, CALLER.accountId())).thenReturn(Optional.of(finished));
         when(jobs.cancel(any(UUID.class), any(Instant.class))).thenReturn(0);
 
-        assertThatThrownBy(() -> service.cancel(ID)).isInstanceOf(JobAlreadyFinishedException.class);
+        assertThatThrownBy(() -> service.cancel(CALLER, ID)).isInstanceOf(JobAlreadyFinishedException.class);
 
         verify(publisher, never()).publishCancel(any());
         verify(publisher, never()).publishEnd(any());

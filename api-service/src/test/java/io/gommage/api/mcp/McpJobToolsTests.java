@@ -139,6 +139,8 @@ class McpJobToolsTests {
 
         // Stored as POST /api/v1/jobs would store it, with the limits asked for.
         Job job = jobs.findById(id).orElseThrow();
+        assertThat(job.getAccountId()).isEqualTo(testKey.caller().accountId());
+        assertThat(job.getCreatedBy()).isEqualTo(TestKey.NAME);
         assertThat(job.getLanguage()).isEqualTo("python");
         assertThat(job.getCode()).isEqualTo("print(2 + 2)");
         assertThat(job.getTimeoutSec()).isEqualTo(5);

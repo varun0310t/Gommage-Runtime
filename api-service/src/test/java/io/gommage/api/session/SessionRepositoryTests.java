@@ -3,7 +3,9 @@ package io.gommage.api.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
@@ -41,6 +43,9 @@ class SessionRepositoryTests {
 
     // PostgreSQL keeps microseconds, so a value read back only equals one cut to that.
     private final Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private WorkerRepository workers;
@@ -162,6 +167,8 @@ class SessionRepositoryTests {
     @Test
     void aSessionKeepsItsNetworkItsSizeAndTheNumbersItStoodFor() {
         UUID id = sessions.save(new Session(
+                        testKey.caller().accountId(),
+                        testKey.caller().keyName(),
                         "python-pip",
                         NetworkLevel.ALLOWLIST,
                         List.of("pypi.org", "*.pythonhosted.org"),
@@ -275,8 +282,9 @@ class SessionRepositoryTests {
     }
 
     private Session newSession(String workerId) {
-        return sessions.save(
-                new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
+        Caller owner = testKey.caller();
+        return sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF, List.of(),
+                "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private Session reload(UUID id) {

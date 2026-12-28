@@ -2,7 +2,9 @@ package io.gommage.api.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobOutputMessage;
@@ -44,6 +46,9 @@ import tools.jackson.databind.json.JsonMapper;
 class LostWorkerCheckTests {
 
     private static final String URL = "http://localhost:8081";
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private LostWorkerCheck check;
@@ -156,8 +161,9 @@ class LostWorkerCheckTests {
     @Test
     void theSessionsOfASilentWorkerEndInTheSameRun() {
         workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
-        UUID session = sessions.save(
-                        new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, "silent"))
+        Caller owner = testKey.caller();
+        UUID session = sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF,
+                        List.of(), "small", 500, 512, 256, 64, 600, 3600, "silent"))
                 .getId();
         UUID job = runningJob("silent", aMinuteAgo);
 
@@ -171,8 +177,9 @@ class LostWorkerCheckTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    private static Job python() {
-        return new Job("python", "print('hello')", null, 500, 256, 10);
+    private Job python() {
+        Caller owner = testKey.caller();
+        return new Job(owner.accountId(), owner.keyName(), "python", "print('hello')", null, 500, 256, 10);
     }
 
     /** As a worker leaves it while it runs the job. */

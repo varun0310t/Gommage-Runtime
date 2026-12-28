@@ -1,5 +1,6 @@
 package io.gommage.api.job;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.messaging.JobPublisher;
 import io.gommage.api.messaging.QueueUnavailableException;
 import io.gommage.common.job.JobStatus;
@@ -41,7 +42,7 @@ public class JobService {
      * gets the message always finds the job. If the message cannot be sent, the row is removed
      * again, so no job is left QUEUED with nobody coming for it.
      */
-    public Job submit(SubmitJobRequest request) {
+    public Job submit(Caller caller, SubmitJobRequest request) {
         if (!languages.contains(request.language())) {
             throw new InvalidJobException(
                     "Unsupported language '" + request.language() + "'. Supported: " + languages);
@@ -60,6 +61,8 @@ public class JobService {
         JobProperties.Limits defaults = properties.defaultLimits();
         JobProperties.Limits max = properties.maxLimits();
         Job job = jobs.save(new Job(
+                caller.accountId(),
+                caller.keyName(),
                 request.language(),
                 request.code(),
                 request.stdin(),
@@ -77,8 +80,8 @@ public class JobService {
     }
 
     /** The status changes at once. The worker running the job is told afterwards, to stop its container. */
-    public Job cancel(UUID id) {
-        get(id);
+    public Job cancel(Caller caller, UUID id) {
+        get(caller, id);
         if (jobs.cancel(id, Instant.now()) == 0) {
             throw new JobAlreadyFinishedException(id);
         }
@@ -93,19 +96,22 @@ public class JobService {
             // watching the job are told a few seconds late, by the check in JobStreams.
             log.warn("Job {} is cancelled, but the workers could not be told", id, e);
         }
-        return get(id);
+        return get(caller, id);
     }
 
+    /** @throws JobNotFoundException also for another account's job, which nobody else may know about */
     @Transactional(readOnly = true)
-    public Job get(UUID id) {
-        return jobs.findById(id).orElseThrow(() -> new JobNotFoundException(id));
+    public Job get(Caller caller, UUID id) {
+        return jobs.findByIdAndAccountId(id, caller.accountId()).orElseThrow(() -> new JobNotFoundException(id));
     }
 
-    /** Newest first. A null status means every status. */
+    /** The account's, newest first. A null status means every status. */
     @Transactional(readOnly = true)
-    public Page<Job> list(JobStatus status, int page, int size) {
+    public Page<Job> list(Caller caller, JobStatus status, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return status == null ? jobs.findAll(pageable) : jobs.findByStatus(status, pageable);
+        return status == null
+                ? jobs.findByAccountId(caller.accountId(), pageable)
+                : jobs.findByAccountIdAndStatus(caller.accountId(), status, pageable);
     }
 
     private static int limit(String name, Integer asked, int defaultValue, int max) {

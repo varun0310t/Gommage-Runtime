@@ -5,6 +5,7 @@ import io.gommage.common.job.JobStatus;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -21,7 +22,12 @@ import org.springframework.transaction.annotation.Transactional;
  */
 public interface JobRepository extends JpaRepository<Job, UUID> {
 
-    Page<Job> findByStatus(JobStatus status, Pageable pageable);
+    /** Empty for another account's job, as for one that does not exist. */
+    Optional<Job> findByIdAndAccountId(UUID id, UUID accountId);
+
+    Page<Job> findByAccountId(UUID accountId, Pageable pageable);
+
+    Page<Job> findByAccountIdAndStatus(UUID accountId, JobStatus status, Pageable pageable);
 
     @Query("select j.id from Job j where j.status in (QUEUED, RUNNING)")
     List<UUID> findUnfinishedIds();

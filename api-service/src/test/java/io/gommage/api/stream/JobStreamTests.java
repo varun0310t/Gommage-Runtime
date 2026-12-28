@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 
 import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobOutputMessage;
 import io.gommage.common.messaging.JobOutputMessage.Kind;
@@ -310,8 +311,9 @@ class JobStreamTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    private static Job python() {
-        return new Job("python", "print('hello')", null, 500, 256, 10);
+    private Job python() {
+        Caller owner = testKey.caller();
+        return new Job(owner.accountId(), owner.keyName(), "python", "print('hello')", null, 500, 256, 10);
     }
 
     /** As a worker leaves it while it runs the job. */

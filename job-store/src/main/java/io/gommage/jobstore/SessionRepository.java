@@ -3,6 +3,7 @@ package io.gommage.jobstore;
 import io.gommage.common.session.SessionEndReason;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -14,6 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
  * worker can both end a session: the second end changes nothing, so the first reason stays.
  */
 public interface SessionRepository extends JpaRepository<Session, UUID> {
+
+    /** Empty for another account's session, as for one that does not exist. */
+    Optional<Session> findByIdAndAccountId(UUID id, UUID accountId);
 
     @Query("select s.id from Session s where s.workerId = :workerId and s.status in (STARTING, ACTIVE)")
     List<UUID> findLiveIdsOfWorker(String workerId);

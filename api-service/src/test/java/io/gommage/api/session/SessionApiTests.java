@@ -9,7 +9,9 @@ import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.FakeWorker;
 import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
@@ -72,6 +74,9 @@ class SessionApiTests {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private SessionRepository sessions;
@@ -637,7 +642,7 @@ class SessionApiTests {
         UUID id = createdSession();
 
         assertThatThrownBy(() -> sessionService.upload(
-                        id, "big.bin", -1, new ByteArrayInputStream(new byte[1024 * 1024 + 1])))
+                        testKey.caller(), id, "big.bin", -1, new ByteArrayInputStream(new byte[1024 * 1024 + 1])))
                 .isInstanceOf(UploadTooLargeException.class);
 
         assertThat(fake.files).doesNotContainKey("big.bin");
@@ -719,8 +724,9 @@ class SessionApiTests {
 
     /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
-        sessions.save(
-                new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
+        Caller owner = testKey.caller();
+        sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF, List.of(),
+                "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private UUID createdSession() {

@@ -25,6 +25,12 @@ public class Job {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Column(nullable = false)
+    private UUID accountId;
+
+    /** The name of the key that started it. Null for jobs from before there were keys. */
+    private String createdBy;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private JobStatus status;
@@ -79,7 +85,17 @@ public class Job {
         // for JPA
     }
 
-    public Job(String language, String code, String stdin, int cpuMillicores, int memoryMb, int timeoutSec) {
+    public Job(
+            UUID accountId,
+            String createdBy,
+            String language,
+            String code,
+            String stdin,
+            int cpuMillicores,
+            int memoryMb,
+            int timeoutSec) {
+        this.accountId = accountId;
+        this.createdBy = createdBy;
         this.status = JobStatus.QUEUED;
         this.language = language;
         this.code = code;
@@ -92,6 +108,14 @@ public class Job {
 
     public UUID getId() {
         return id;
+    }
+
+    public UUID getAccountId() {
+        return accountId;
+    }
+
+    public String getCreatedBy() {
+        return createdBy;
     }
 
     public JobStatus getStatus() {

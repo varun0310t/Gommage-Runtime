@@ -1,5 +1,6 @@
 package io.gommage.api.mcp;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.session.CreateSessionRequest;
 import io.gommage.api.session.SessionExecRequest;
 import io.gommage.api.session.SessionProperties;
@@ -99,7 +100,7 @@ public class SessionTools {
                 environment == null ? DEFAULT_ENVIRONMENT : environment,
                 size,
                 new CreateSessionRequest.Limits(idleTimeoutSec, maxLifetimeSec));
-        return results.answer(() -> resultOf(sessionService.create(results.validated(request))));
+        return results.answer(() -> resultOf(sessionService.create(Caller.current(), results.validated(request))));
     }
 
     /** The hints: the code can change or delete the files earlier runs left, so it may destroy data. */
@@ -128,8 +129,8 @@ public class SessionTools {
                     + "The server default if left out")
                     Integer timeoutSec) {
         SessionExecRequest request = new SessionExecRequest(language, code, stdin, timeoutSec);
-        return results.answer(
-                () -> sessionService.exec(ToolResults.uuid("sessionId", sessionId), results.validated(request)));
+        return results.answer(() -> sessionService.exec(
+                Caller.current(), ToolResults.uuid("sessionId", sessionId), results.validated(request)));
     }
 
     /** The hints: it removes the session's files, and ending a session twice changes nothing more. */
@@ -147,9 +148,10 @@ public class SessionTools {
     public CallToolResult endSession(
             @McpToolParam(description = "The sessionId that start_session answered with") String sessionId) {
         return results.answer(() -> {
+            Caller caller = Caller.current();
             UUID id = ToolResults.uuid("sessionId", sessionId);
-            sessionService.delete(id);
-            return resultOf(sessionService.get(id));
+            sessionService.delete(caller, id);
+            return resultOf(sessionService.get(caller, id));
         });
     }
 
@@ -168,7 +170,8 @@ public class SessionTools {
                     openWorldHint = false))
     public CallToolResult listFiles(
             @McpToolParam(description = "The sessionId that start_session answered with") String sessionId) {
-        return results.answer(() -> sessionService.listFiles(ToolResults.uuid("sessionId", sessionId)));
+        return results.answer(
+                () -> sessionService.listFiles(Caller.current(), ToolResults.uuid("sessionId", sessionId)));
     }
 
     /** The hints: as for list_files. */
@@ -190,7 +193,7 @@ public class SessionTools {
         return results.contents(() -> {
             UUID id = ToolResults.uuid("sessionId", sessionId);
             String file = WorkspacePaths.normalize(path);
-            Download download = sessionService.download(id, file, SessionTools::read);
+            Download download = sessionService.download(Caller.current(), id, file, SessionTools::read);
             if (download.content() != null) {
                 String imageType = imageType(download.content());
                 if (imageType != null) {

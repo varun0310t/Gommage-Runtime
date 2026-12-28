@@ -31,7 +31,6 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /** Over HTTP, so Tomcat and Spring Security see each URL exactly as a client sends it. */
@@ -80,16 +79,13 @@ class ApiKeyTests {
 
     // ---- without a key that works -------------------------------------------------------------
 
-    /** The endpoints come from Spring itself, so one that is added later is checked too. */
     @Test
     void everyEndpointRefusesARequestWithoutAKey() throws Exception {
-        List<Endpoint> endpoints = requestMappingHandlerMapping.getHandlerMethods().keySet().stream()
-                .flatMap(mapping -> Endpoint.of(mapping).stream())
-                .toList();
+        List<Endpoint> endpoints = Endpoint.all(requestMappingHandlerMapping);
         assertThat(endpoints).contains(new Endpoint("POST", JOBS)).hasSizeGreaterThanOrEqualTo(14);
 
         for (Endpoint endpoint : endpoints) {
-            assertThat(send(endpoint.method(), endpoint.path(), NO_KEY).statusCode())
+            assertThat(send(endpoint.method(), endpoint.path(UUID.randomUUID().toString()), NO_KEY).statusCode())
                     .as(endpoint.toString())
                     .isEqualTo(401);
         }
@@ -232,18 +228,5 @@ class ApiKeyTests {
             request.header("Content-Type", contentType);
         }
         return http.send(request.build(), BodyHandlers.ofString());
-    }
-
-    private record Endpoint(String method, String path) {
-
-        /** With made-up values for the variables in its path. */
-        static List<Endpoint> of(RequestMappingInfo mapping) {
-            List<String> methods = mapping.getMethodsCondition().getMethods().stream().map(Enum::name).toList();
-            return mapping.getPathPatternsCondition().getPatternValues().stream()
-                    .map(pattern -> pattern.replace("{id}", UUID.randomUUID().toString()).replace("{*path}", "a.txt"))
-                    .flatMap(path -> (methods.isEmpty() ? List.of("GET") : methods)
-                            .stream().map(method -> new Endpoint(method, path)))
-                    .toList();
-        }
     }
 }
