@@ -16,6 +16,7 @@ import io.gommage.jobstore.WorkerRepository;
 import io.gommage.sandbox.DockerSessionSandbox;
 import io.gommage.sandbox.SessionProxies;
 import io.gommage.sandbox.WorkerIds;
+import io.gommage.worker.AccessKey;
 import io.gommage.worker.TestAccount;
 import io.gommage.worker.TestcontainersConfiguration;
 import java.io.IOException;
@@ -95,6 +96,9 @@ class EgressContractTests {
 
     @Autowired
     private TestAccount account;
+
+    @Autowired
+    private AccessKey accessKey;
 
     @Autowired
     private SessionRepository rows;
@@ -280,7 +284,8 @@ class EgressContractTests {
     /** As the API does: the row first, then the start, then ACTIVE. */
     private UUID start(NetworkLevel network, List<String> allowedHosts) {
         Session row = rows.save(new Session(
-                account.id(), "test", "python", network, allowedHosts, "small", 500, 256, 64, 64, 600, 600, WORKER_ID));
+                account.id(), "test", UUID.randomUUID().toString(), "python", network, allowedHosts, "small", 500, 256,
+                64, 64, 600, 600, WORKER_ID));
         UUID id = row.getId();
         StartSessionRequest request =
                 new StartSessionRequest(id, "python", network, allowedHosts, 500, 256, 64, 64, 600, 600);
@@ -333,7 +338,9 @@ class EgressContractTests {
     }
 
     private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(PATIENCE);
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + accessKey.value())
+                .timeout(PATIENCE);
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder request) {

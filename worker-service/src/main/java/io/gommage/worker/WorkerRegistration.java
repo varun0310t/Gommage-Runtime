@@ -26,6 +26,7 @@ public class WorkerRegistration {
 
     private final WorkerRepository workers;
     private final WorkerProperties properties;
+    private final AccessKey accessKey;
     private final NetworkLevel maxNetwork;
 
     /** Null until the HTTP port is open. */
@@ -35,9 +36,13 @@ public class WorkerRegistration {
     private volatile boolean registered;
 
     public WorkerRegistration(
-            WorkerRepository workers, WorkerProperties properties, SandboxProperties sandboxProperties) {
+            WorkerRepository workers,
+            WorkerProperties properties,
+            AccessKey accessKey,
+            SandboxProperties sandboxProperties) {
         this.workers = workers;
         this.properties = properties;
+        this.accessKey = accessKey;
         this.maxNetwork = maxNetwork(sandboxProperties.egress());
     }
 
@@ -91,6 +96,7 @@ public class WorkerRegistration {
             workers.register(
                     properties.id(),
                     url,
+                    accessKey.value(),
                     properties.maxSessions(),
                     properties.sessionMemoryMb(),
                     maxNetwork,

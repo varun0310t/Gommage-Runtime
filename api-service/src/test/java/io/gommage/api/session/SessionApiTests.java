@@ -12,6 +12,7 @@ import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
@@ -402,6 +403,19 @@ class SessionApiTests {
         assertThat(sessions.findById(id).orElseThrow().getEndReason()).isEqualTo(SessionEndReason.WORKER_LOST);
     }
 
+    /** A worker that starts again has a new key, and opens its port a moment before its row says so. */
+    @Test
+    void aWorkerThatRefusesItsOldKeyIsAskedWithTheNewOneNextTime() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        workers.register("w1", fake.url(), "its-old-key", 8, 100_000, NetworkLevel.OFF, Instant.now());
+
+        assertThat(exec(id, SHELL)).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+
+        workers.register("w1", fake.url(), FakeWorker.KEY, 8, 100_000, NetworkLevel.OFF, Instant.now());
+        assertThat(exec(id, SHELL)).hasStatusOk();
+    }
+
     @Test
     void aWorkerThatCannotBeReachedGives503AndLeavesTheSessionAsItWas() {
         FakeWorker fake = worker("w1", 8);
@@ -762,15 +776,15 @@ class SessionApiTests {
             String id, int maxSessions, int sessionMemoryMb, NetworkLevel maxNetwork, Instant lastSeen) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, sessionMemoryMb, maxNetwork, lastSeen);
+        workers.register(id, fake.url(), FakeWorker.KEY, maxSessions, sessionMemoryMb, maxNetwork, lastSeen);
         return fake;
     }
 
     /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
         Caller owner = testKey.caller();
-        sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF, List.of(),
-                "small", 500, 512, 256, 64, 600, 3600, workerId));
+        sessions.save(new Session(owner.accountId(), owner.keyName(), FilesKeys.newKey(), "python",
+                NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private UUID createdSession() {

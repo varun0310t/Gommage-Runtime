@@ -22,6 +22,8 @@ public interface SessionRepository extends JpaRepository<Session, UUID> {
     /** Empty for another account's session, as for one that does not exist. */
     Optional<Session> findByIdAndAccountId(UUID id, UUID accountId);
 
+    Optional<Session> findByFilesKey(String filesKey);
+
     Page<Session> findByAccountId(UUID accountId, Pageable pageable);
 
     Page<Session> findByAccountIdAndStatus(UUID accountId, SessionStatus status, Pageable pageable);

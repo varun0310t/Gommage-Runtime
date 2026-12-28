@@ -14,6 +14,7 @@ import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
@@ -46,6 +47,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -220,6 +223,7 @@ class McpSessionToolsTests {
         String id = (String) session.get("sessionId");
         // On the host and port the agent called.
         assertThat(session).containsEntry("filesUrl", "http://localhost:" + port + "/api/v1/sessions/" + id + "/files");
+        assertThat((String) session.get("filesKey")).startsWith("gmf_");
 
         CallToolResult ran = call("run_in_session", Map.of("sessionId", id, "language", "shell", "code", "ls"));
         assertThat(ran.isError()).isFalse();
@@ -284,8 +288,9 @@ class McpSessionToolsTests {
         Caller owner = testKey.caller();
         List<String> ids = new ArrayList<>();
         for (int i = 0; i <= ToolResults.PAGE_SIZE; i++) {
-            ids.addFirst(sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF,
-                    List.of(), "small", 500, 512, 256, 64, 600, 3600, WORKER)).getId().toString());
+            Session session = sessions.save(new Session(owner.accountId(), owner.keyName(), FilesKeys.newKey(), "python",
+                    NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, WORKER));
+            ids.addFirst(session.getId().toString());
         }
 
         String first = text(call("list_sessions", Map.of("status", "STARTING")));
@@ -417,13 +422,15 @@ class McpSessionToolsTests {
         fake.files.put(path, content);
         String name = path.substring(path.lastIndexOf('/') + 1);
         String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/" + path;
+        String filesKey = sessions.findById(UUID.fromString(id)).orElseThrow().getFilesKey();
 
         CallToolResult result = call("get_file", Map.of("sessionId", id, "path", path));
 
         assertThat(result.isError()).isFalse();
         assertThat(result.content()).hasSize(2);
         assertThat(((TextContent) result.content().get(0)).text()).isEqualTo(path + " is " + content.length
-                + " bytes of " + type + ", which get_file does not show. Download it with: curl -o '" + name + "' '" + url + "'");
+                + " bytes of " + type + ", which get_file does not show. Download it with: "
+                + "curl -H 'Authorization: Bearer " + filesKey + "' -o '" + name + "' '" + url + "'");
         assertThat(result.content().get(1)).isInstanceOfSatisfying(ResourceLink.class, link -> {
             assertThat(link.uri()).isEqualTo(url);
             assertThat(link.name()).isEqualTo(name);
@@ -451,11 +458,15 @@ class McpSessionToolsTests {
         CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "out/it's a;b.bin"));
 
         String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/out/it%27s%20a%3Bb.bin";
-        assertThat(((TextContent) result.content().get(0)).text())
-                .endsWith("curl -o 'it'\\''s a;b.bin' '" + url + "'");
+        Matcher command = Pattern.compile("curl -H 'Authorization: (Bearer gmf_\\w+)' -o (.+) (.+)$")
+                .matcher(((TextContent) result.content().get(0)).text());
+        assertThat(command.find()).isTrue();
+        assertThat(command.group(2)).isEqualTo("'it'\\''s a;b.bin'");
+        assertThat(command.group(3)).isEqualTo("'" + url + "'");
         assertThat(((ResourceLink) result.content().get(1)).uri()).isEqualTo(url);
         try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("Authorization", testKey.bearer()).build();
+            HttpRequest request =
+                    HttpRequest.newBuilder(URI.create(url)).header("Authorization", command.group(1)).build();
             HttpResponse<byte[]> download = http.send(request, BodyHandlers.ofByteArray());
             assertThat(download.statusCode()).isEqualTo(200);
             assertThat(download.body()).isEqualTo(content);
@@ -567,7 +578,7 @@ class McpSessionToolsTests {
     private FakeWorker worker(String id, int maxSessions, NetworkLevel maxNetwork) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, 10_000, maxNetwork, Instant.now());
+        workers.register(id, fake.url(), FakeWorker.KEY, maxSessions, 10_000, maxNetwork, Instant.now());
         return fake;
     }
 

@@ -79,7 +79,7 @@ class SeparateAccountsTests {
     @BeforeEach
     void makeTwoAccounts() {
         worker = new FakeWorker();
-        workers.register("w1", worker.url(), 1000, 1_000_000, NetworkLevel.OFF, Instant.now());
+        workers.register("w1", worker.url(), FakeWorker.KEY, 1000, 1_000_000, NetworkLevel.OFF, Instant.now());
         // New ones each time, so that no test sees another's jobs.
         String account = "account-" + UUID.randomUUID();
         claudeCode = keys.create(account, "claude-code");

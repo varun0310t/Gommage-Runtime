@@ -1,4 +1,4 @@
-package io.gommage.api.auth;
+package io.gommage.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
@@ -21,11 +21,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.TestPropertySource;
 
-/** What V9 does with the jobs and sessions that are there already. */
+/** What migrations do with the rows that are there already. In every other test they find none. */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
 @TestPropertySource(properties = "gommage.workers.lost-check-every=1h")
-class OwnerMigrationTests {
+class MigrationTests {
 
     @Autowired
     private DataSource dataSource;
@@ -35,7 +35,7 @@ class OwnerMigrationTests {
 
     /** In a transaction that is never committed, so nothing of it stays. */
     @Test
-    void jobsAndSessionsFromBeforeGoToTheLegacyAccount() throws Exception {
+    void rowsFromBeforeV9AreTakenAlong() throws Exception {
         List<Resource> migrations = migrations();
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
@@ -49,16 +49,30 @@ class OwnerMigrationTests {
                     values (gen_random_uuid(), 'SUCCEEDED', 'python', 'print(1)', 500, 256, 10);
                     insert into sessions (id, status, environment, cpu_millicores, memory_mb, idle_timeout_sec,
                                           max_lifetime_sec, worker_id, workspace_mb, processes, network, allowed_hosts)
-                    values (gen_random_uuid(), 'ENDED', 'python', 500, 512, 600, 3600, 'w1', 256, 64, 'OFF', '{}')""");
+                    values (gen_random_uuid(), 'ENDED', 'python', 500, 512, 600, 3600, 'w1', 256, 64, 'OFF', '{}'),
+                           (gen_random_uuid(), 'ACTIVE', 'python', 500, 512, 600, 3600, 'w1', 256, 64, 'OFF', '{}');
+                    insert into workers (id, base_url, max_sessions, session_memory_mb, max_network, started_at,
+                                         last_seen_at)
+                    values ('w1', 'http://localhost:8081', 8, 3072, 'OFF', now(), now())""");
 
-            jdbc.execute(migrations.get(8).getContentAsString(StandardCharsets.UTF_8));
+            for (Resource migration : migrations.subList(8, migrations.size())) {
+                jdbc.execute(migration.getContentAsString(StandardCharsets.UTF_8));
+            }
 
             for (String table : List.of("jobs", "sessions")) {
-                assertThat(jdbc.queryForMap("select a.name, t.created_by from " + table
+                assertThat(jdbc.queryForList("select a.name, t.created_by from " + table
                                 + " t join accounts a on a.id = t.account_id"))
                         .as(table)
-                        .containsExactly(entry("name", "legacy"), entry("created_by", null));
+                        .isNotEmpty()
+                        .allSatisfy(row -> assertThat(row)
+                                .containsExactly(entry("name", "legacy"), entry("created_by", null)));
             }
+            // A key of its own for each, that nobody can know: not even its id.
+            assertThat(jdbc.queryForList("select files_key from sessions where files_key <> id::text", String.class))
+                    .hasSize(2)
+                    .doesNotHaveDuplicates()
+                    .allSatisfy(key -> assertThat(key).hasSizeGreaterThan(30));
+            assertThat(jdbc.queryForList("select access_key from workers", String.class)).containsExactly("");
             connection.rollback();
         }
     }
@@ -72,7 +86,7 @@ class OwnerMigrationTests {
     private static List<Resource> migrations() throws Exception {
         List<Resource> migrations = Arrays.stream(
                         new PathMatchingResourcePatternResolver().getResources("classpath*:db/migration/V*.sql"))
-                .sorted(Comparator.comparing(OwnerMigrationTests::version))
+                .sorted(Comparator.comparing(MigrationTests::version))
                 .toList();
         assertThat(version(migrations.get(8))).isEqualTo(9);
         return migrations;

@@ -69,7 +69,7 @@ class ApiKeyTests {
     @BeforeEach
     void startAWorker() {
         worker = new FakeWorker();
-        workers.register("w1", worker.url(), 100, 100_000, NetworkLevel.OFF, Instant.now());
+        workers.register("w1", worker.url(), FakeWorker.KEY, 100, 100_000, NetworkLevel.OFF, Instant.now());
     }
 
     @AfterEach
@@ -110,7 +110,8 @@ class ApiKeyTests {
     void aMissingAWrongAndARevokedKeyGetTheSameAnswer() throws Exception {
         String revoked = keys.create(TestKey.ACCOUNT, "revoked");
         keys.revoke(TestKey.ACCOUNT, "revoked");
-        String neverMade = "Bearer " + ApiKeyFormat.newKey();
+        String neverMade = "Bearer " + KeyFormat.API_KEY.newKey();
+        String ofNoSession = "Bearer " + FilesKeys.newKey();
 
         HttpResponse<String> missing = send("GET", JOBS, NO_KEY);
 
@@ -119,7 +120,8 @@ class ApiKeyTests {
         assertThat(missing.headers().firstValue("Content-Type")).hasValue("application/problem+json");
         assertThat((String) JsonPath.read(missing.body(), "$.detail"))
                 .isEqualTo("This API needs a key that works, in the header 'Authorization: Bearer <key>'.");
-        for (String other : List.of(neverMade, "Bearer " + revoked, "Bearer nonsense", "Bearer", "Bearer a key", "Basic dGVzdDp0ZXN0")) {
+        for (String other : List.of(neverMade, ofNoSession, "Bearer " + revoked, "Bearer nonsense", "Bearer",
+                "Bearer a key", "Basic dGVzdDp0ZXN0")) {
             HttpResponse<String> answer = send("GET", JOBS, other);
             assertThat(answer.statusCode()).as(other).isEqualTo(401);
             assertThat(answer.body()).as(other).isEqualTo(missing.body());

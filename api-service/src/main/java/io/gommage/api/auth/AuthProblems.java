@@ -9,9 +9,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -20,7 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
  * which such a request never reaches.
  */
 @Component
-class AuthProblems implements AuthenticationEntryPoint {
+class AuthProblems implements AuthenticationEntryPoint, AccessDeniedHandler {
 
     private static final Logger log = LoggerFactory.getLogger(AuthProblems.class);
 
@@ -43,6 +45,13 @@ class AuthProblems implements AuthenticationEntryPoint {
         response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         send(response, HttpStatus.UNAUTHORIZED,
                 "This API needs a key that works, in the header 'Authorization: Bearer <key>'.");
+    }
+
+    /** Only for a files key, since an API key opens everything. */
+    @Override
+    public void handle(HttpServletRequest request, HttpServletResponse response, AccessDeniedException e)
+            throws IOException {
+        send(response, HttpStatus.FORBIDDEN, "This key opens only the files of the session it was made for.");
     }
 
     private void send(HttpServletResponse response, HttpStatus status, String detail) throws IOException {

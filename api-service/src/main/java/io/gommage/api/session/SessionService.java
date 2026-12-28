@@ -1,6 +1,7 @@
 package io.gommage.api.session;
 
 import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.api.worker.WorkersProperties;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
@@ -16,6 +17,7 @@ import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.Worker;
+import io.gommage.jobstore.WorkerAccess;
 import io.gommage.jobstore.WorkerLoad;
 import io.gommage.jobstore.WorkerRepository;
 import java.io.InputStream;
@@ -106,6 +108,7 @@ public class SessionService {
         UUID id = sessions.save(new Session(
                         caller.accountId(),
                         caller.keyName(),
+                        FilesKeys.newKey(),
                         environment,
                         network,
                         allowedHosts,
@@ -122,7 +125,7 @@ public class SessionService {
         String containerId;
         try {
             StartSessionResponse started = workerClient.start(
-                    worker.getBaseUrl(),
+                    worker,
                     new StartSessionRequest(
                             id,
                             environment,
@@ -142,13 +145,13 @@ public class SessionService {
             sessions.end(id, SessionEndReason.START_FAILED, Instant.now());
             log.warn("Worker {} could not start session {}", worker.getId(), id, e);
             // In case the container started after all, such as when the answer came too late.
-            deleteQuietly(worker.getId(), worker.getBaseUrl(), id);
+            deleteQuietly(worker, id);
             throw new NoWorkerAvailableException("The session could not be started. Try again shortly.", e);
         }
 
         if (sessions.activate(id, containerId, Instant.now()) == 0) {
             // Ended while its container started, such as by the lost-worker check.
-            deleteQuietly(worker.getId(), worker.getBaseUrl(), id);
+            deleteQuietly(worker, id);
             throw new SessionEndedException(id, get(caller, id).getEndReason());
         }
         return get(caller, id);
@@ -208,7 +211,7 @@ public class SessionService {
         Worker worker = liveWorkerOf(session);
         try {
             return workerClient.exec(
-                    worker.getBaseUrl(), id, new ExecRequest(request.language(), request.code(), request.stdin(), timeoutSec));
+                    worker, id, new ExecRequest(request.language(), request.code(), request.stdin(), timeoutSec));
         } catch (WorkerCallException e) {
             throw execFailed(id, worker, e);
         }
@@ -221,7 +224,7 @@ public class SessionService {
             sessions.end(id, SessionEndReason.CLOSED, Instant.now());
         }
         workers.findById(session.getWorkerId())
-                .ifPresent(worker -> deleteQuietly(worker.getId(), worker.getBaseUrl(), id));
+                .ifPresent(worker -> deleteQuietly(worker, id));
     }
 
     // ---- files ------------------------------------------------------------------------------
@@ -230,7 +233,7 @@ public class SessionService {
     public WorkspaceListing listFiles(Caller caller, UUID id) {
         Worker worker = workerOfActive(caller, id);
         try {
-            return workerClient.listFiles(worker.getBaseUrl(), id);
+            return workerClient.listFiles(worker, id);
         } catch (WorkerCallException e) {
             throw fileCallFailed(id, worker, e);
         }
@@ -241,7 +244,7 @@ public class SessionService {
         String file = WorkspacePaths.normalize(path);
         Worker worker = workerOfActive(caller, id);
         try {
-            return workerClient.download(worker.getBaseUrl(), id, file, receiver);
+            return workerClient.download(worker, id, file, receiver);
         } catch (WorkerCallException e) {
             throw fileCallFailed(id, worker, e);
         }
@@ -259,7 +262,7 @@ public class SessionService {
         Worker worker = workerOfActive(caller, id);
         CappedInputStream capped = new CappedInputStream(content, maxFileBytes);
         try {
-            return workerClient.upload(worker.getBaseUrl(), id, file, size, capped);
+            return workerClient.upload(worker, id, file, size, capped);
         } catch (WorkerCallException e) {
             if (capped.overflowed()) {
                 throw tooLarge();
@@ -344,11 +347,11 @@ public class SessionService {
         return new SessionEndedException(id, sessions.findById(id).orElseThrow().getEndReason());
     }
 
-    private void deleteQuietly(String workerId, String workerUrl, UUID id) {
+    private void deleteQuietly(WorkerAccess worker, UUID id) {
         try {
-            workerClient.delete(workerUrl, id);
+            workerClient.delete(worker, id);
         } catch (WorkerCallException e) {
-            log.warn("Could not tell worker {} to remove session {}. Its own check will.", workerId, id, e);
+            log.warn("Could not tell worker {} to remove session {}. Its own check will.", worker.getId(), id, e);
         }
     }
 

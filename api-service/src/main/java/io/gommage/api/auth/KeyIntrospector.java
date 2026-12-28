@@ -8,12 +8,14 @@ import org.springframework.stereotype.Component;
 
 /** Spring Security reads the key from the Authorization header, and asks this whose it is. */
 @Component
-class ApiKeyIntrospector implements OpaqueTokenIntrospector {
+class KeyIntrospector implements OpaqueTokenIntrospector {
 
-    private final ApiKeys keys;
+    private final ApiKeys apiKeys;
+    private final FilesKeys filesKeys;
 
-    ApiKeyIntrospector(ApiKeys keys) {
-        this.keys = keys;
+    KeyIntrospector(ApiKeys apiKeys, FilesKeys filesKeys) {
+        this.apiKeys = apiKeys;
+        this.filesKeys = filesKeys;
     }
 
     /**
@@ -24,7 +26,7 @@ class ApiKeyIntrospector implements OpaqueTokenIntrospector {
     public Caller introspect(String key) {
         Optional<Caller> caller;
         try {
-            caller = keys.callerOf(key);
+            caller = apiKeys.callerOf(key).or(() -> filesKeys.callerOf(key));
         } catch (RuntimeException e) {
             throw new OAuth2IntrospectionException("The key could not be looked up", e);
         }

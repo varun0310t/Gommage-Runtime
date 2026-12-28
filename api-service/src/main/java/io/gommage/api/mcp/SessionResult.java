@@ -18,6 +18,7 @@ import java.util.UUID;
  * @param createdBy the name of the key it was started with
  * @param expiresAt when the session ends at the latest
  * @param filesUrl GET it for the listing, and GET or PUT filesUrl/path for one file
+ * @param filesKey opens filesUrl and nothing else, so the model may see it
  */
 public record SessionResult(
         UUID sessionId,
@@ -37,13 +38,14 @@ public record SessionResult(
         Instant createdAt,
         Instant expiresAt,
         String filesUrl,
+        String filesKey,
         Instant endedAt,
         SessionEndReason endReason) {
 
     static SessionResult of(Session session, Set<String> languages, String filesUrl) {
         if (session.getStatus().isFinal()) {
             return new SessionResult(session.getId(), session.getStatus(), null, null, null, null, null, null, null,
-                    null, null, null, null, session.getCreatedBy(), session.getCreatedAt(), null, null,
+                    null, null, null, null, session.getCreatedBy(), session.getCreatedAt(), null, null, null,
                     session.getEndedAt(), session.getEndReason());
         }
         return new SessionResult(
@@ -64,6 +66,7 @@ public record SessionResult(
                 session.getCreatedAt(),
                 session.expiresAt(),
                 filesUrl,
+                session.getFilesKey(),
                 null,
                 null);
     }

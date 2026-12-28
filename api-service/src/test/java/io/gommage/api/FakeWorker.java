@@ -28,6 +28,9 @@ public final class FakeWorker implements AutoCloseable {
 
     public static final String CONTAINER = "fake-container";
 
+    /** For its row. Like a real worker, it turns away whoever does not show it. */
+    public static final String KEY = "key-of-the-fake-worker";
+
     /** The last change of every file it lists. */
     public static final Instant MODIFIED_AT = Instant.parse("2026-12-01T10:00:00Z");
 
@@ -74,6 +77,10 @@ public final class FakeWorker implements AutoCloseable {
 
     private void answer(HttpExchange exchange) throws IOException {
         try {
+            if (!("Bearer " + KEY).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                send(exchange, new Answer(401, null));
+                return;
+            }
             String method = exchange.getRequestMethod();
             String path = exchange.getRequestURI().getPath();
             byte[] body = exchange.getRequestBody().readAllBytes();

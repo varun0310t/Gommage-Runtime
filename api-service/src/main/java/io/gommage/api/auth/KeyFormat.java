@@ -8,42 +8,48 @@ import java.util.HexFormat;
 import java.util.zip.CRC32;
 
 /**
- * A key is gmg_, then 40 random letters and digits, then a checksum of 6. As with GitHub's tokens,
- * the prefix says what a leaked key belongs to, and the checksum tells a real key from a text that
- * only looks like one. Programs that search code for leaked keys use both.
+ * A key is its kind's prefix, then 40 random letters and digits, then a checksum of 6. As with
+ * GitHub's tokens, the prefix says what a leaked key belongs to, and the checksum tells a real key
+ * from a text that only looks like one. Programs that search code for leaked keys use both.
  */
-final class ApiKeyFormat {
+enum KeyFormat {
 
-    private static final String PREFIX = "gmg_";
+    /** An account's. It opens everything in the account. */
+    API_KEY("gmg_"),
+
+    /** A session's. It opens only the session's files. */
+    FILES_KEY("gmf_");
+
     private static final String DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     private static final int RANDOM_LENGTH = 40;
     private static final int CHECKSUM_LENGTH = 6;
-    private static final int LENGTH = PREFIX.length() + RANDOM_LENGTH + CHECKSUM_LENGTH;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private ApiKeyFormat() {
+    private final String prefix;
+
+    KeyFormat(String prefix) {
+        this.prefix = prefix;
     }
 
-    static String newKey() {
-        StringBuilder key = new StringBuilder(PREFIX);
+    String newKey() {
+        StringBuilder key = new StringBuilder(prefix);
         for (int i = 0; i < RANDOM_LENGTH; i++) {
             key.append(DIGITS.charAt(RANDOM.nextInt(DIGITS.length())));
         }
         return key + checksum(key.toString());
     }
 
-    /** Whether it can be one of our keys at all. Anything else needs no look in the database. */
-    static boolean looksRight(String key) {
-        if (key.length() != LENGTH || !key.startsWith(PREFIX)) {
-            return false;
-        }
-        int end = LENGTH - CHECKSUM_LENGTH;
-        return key.substring(end).equals(checksum(key.substring(0, end)));
+    /** Whether it can be a key of this kind at all. Anything else needs no look in the database. */
+    boolean looksRight(String key) {
+        int end = prefix.length() + RANDOM_LENGTH;
+        return key.length() == end + CHECKSUM_LENGTH
+                && key.startsWith(prefix)
+                && key.substring(end).equals(checksum(key.substring(0, end)));
     }
 
     /**
-     * What the database keeps instead of the key. A password would need a slow hash, because people
+     * What the database keeps instead of an API key. A password would need a slow hash, because people
      * choose passwords that can be guessed. Nobody can guess 40 random characters.
      */
     static String hash(String key) {

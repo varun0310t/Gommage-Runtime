@@ -8,13 +8,16 @@ import io.gommage.common.session.StartSessionResponse;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.common.session.WorkspacePaths;
+import io.gommage.jobstore.WorkerAccess;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
@@ -70,18 +73,20 @@ public class WorkerClient implements AutoCloseable {
         return Duration.ofSeconds((properties.maxWaitingExecs() + 1) * perExec).plus(CALL_MARGIN);
     }
 
-    StartSessionResponse start(String workerUrl, StartSessionRequest request) {
+    StartSessionResponse start(WorkerAccess worker, StartSessionRequest request) {
         return call(() -> shortCalls.post()
-                .uri(workerUrl + "/internal/sessions")
+                .uri(worker.getBaseUrl() + "/internal/sessions")
+                .headers(with(worker))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
                 .body(StartSessionResponse.class));
     }
 
-    ExecResult exec(String workerUrl, UUID sessionId, ExecRequest request) {
+    ExecResult exec(WorkerAccess worker, UUID sessionId, ExecRequest request) {
         return call(() -> execCalls.post()
-                .uri(workerUrl + "/internal/sessions/{id}/exec", sessionId)
+                .uri(worker.getBaseUrl() + "/internal/sessions/{id}/exec", sessionId)
+                .headers(with(worker))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
@@ -89,24 +94,27 @@ public class WorkerClient implements AutoCloseable {
     }
 
     /** The worker answers 204 even if it has no such container. */
-    void delete(String workerUrl, UUID sessionId) {
+    void delete(WorkerAccess worker, UUID sessionId) {
         call(() -> shortCalls.delete()
-                .uri(workerUrl + "/internal/sessions/{id}", sessionId)
+                .uri(worker.getBaseUrl() + "/internal/sessions/{id}", sessionId)
+                .headers(with(worker))
                 .retrieve()
                 .toBodilessEntity());
     }
 
-    WorkspaceListing listFiles(String workerUrl, UUID sessionId) {
+    WorkspaceListing listFiles(WorkerAccess worker, UUID sessionId) {
         return call(() -> fileCalls.get()
-                .uri(workerUrl + "/internal/sessions/{id}/files", sessionId)
+                .uri(worker.getBaseUrl() + "/internal/sessions/{id}/files", sessionId)
+                .headers(with(worker))
                 .retrieve()
                 .body(WorkspaceListing.class));
     }
 
     /** A receiver that stops reading early ends the connection, and the rest of the file is not sent. */
-    <T> T download(String workerUrl, UUID sessionId, String path, FileReceiver<T> receiver) {
+    <T> T download(WorkerAccess worker, UUID sessionId, String path, FileReceiver<T> receiver) {
         return call(() -> fileCalls.get()
-                .uri(fileUri(workerUrl, sessionId, path))
+                .uri(fileUri(worker, sessionId, path))
+                .headers(with(worker))
                 .exchange((request, response) -> {
                     if (response.getStatusCode().isError()) {
                         String body = new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -117,10 +125,11 @@ public class WorkerClient implements AutoCloseable {
     }
 
     /** @param size -1 if not known */
-    WorkspaceFile upload(String workerUrl, UUID sessionId, String path, long size, InputStream content) {
+    WorkspaceFile upload(WorkerAccess worker, UUID sessionId, String path, long size, InputStream content) {
         return call(() -> {
             RestClient.RequestBodySpec request = fileCalls.put()
-                    .uri(fileUri(workerUrl, sessionId, path))
+                    .uri(fileUri(worker, sessionId, path))
+                    .headers(with(worker))
                     .contentType(MediaType.APPLICATION_OCTET_STREAM);
             if (size >= 0) {
                 request.contentLength(size);
@@ -134,8 +143,13 @@ public class WorkerClient implements AutoCloseable {
         http.close();
     }
 
-    private static URI fileUri(String workerUrl, UUID sessionId, String path) {
-        return URI.create(workerUrl + "/internal/sessions/" + sessionId + "/files/" + WorkspacePaths.inUrl(path));
+    private static Consumer<HttpHeaders> with(WorkerAccess worker) {
+        return headers -> headers.setBearerAuth(worker.getAccessKey());
+    }
+
+    private static URI fileUri(WorkerAccess worker, UUID sessionId, String path) {
+        return URI.create(
+                worker.getBaseUrl() + "/internal/sessions/" + sessionId + "/files/" + WorkspacePaths.inUrl(path));
     }
 
     private <T> T call(Supplier<T> call) {

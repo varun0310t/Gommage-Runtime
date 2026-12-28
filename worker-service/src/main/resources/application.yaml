@@ -26,8 +26,9 @@ spring:
       # dies mid-job gets it again.
       ack-mode: record
 
-# Only the API calls this port, and it has no authentication: this machine only by default, and
-# never more than a private network. A second worker on the same machine needs another port.
+# Only the API calls this port, with a key it reads from this worker's row. The key is sent
+# unencrypted: this machine only by default, and never more than a private network. A second worker
+# on the same machine needs another port.
 server:
   port: ${GOMMAGE_WORKER_PORT:8081}
   address: ${GOMMAGE_WORKER_ADDRESS:127.0.0.1}

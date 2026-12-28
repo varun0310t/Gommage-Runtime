@@ -20,6 +20,7 @@ import io.gommage.jobstore.SessionRepository;
 import io.gommage.sandbox.SessionSandbox;
 import io.gommage.sandbox.SessionSpec;
 import io.gommage.sandbox.WorkerIds;
+import io.gommage.worker.AccessKey;
 import io.gommage.worker.TestAccount;
 import io.gommage.worker.TestcontainersConfiguration;
 import io.gommage.worker.WorkerRecovery;
@@ -110,6 +111,9 @@ class WorkerSessionTests {
 
     @Autowired
     private TestAccount account;
+
+    @Autowired
+    private AccessKey accessKey;
 
     @Autowired
     private SessionRepository rows;
@@ -492,6 +496,7 @@ class WorkerSessionTests {
             try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
                 OutputStream out = socket.getOutputStream();
                 out.write(("PUT /internal/sessions/" + id + "/files/cut.bin HTTP/1.1\r\nHost: localhost\r\n"
+                        + "Authorization: Bearer " + accessKey.value() + "\r\n"
                         + "Content-Type: application/octet-stream\r\nContent-Length: 1000000\r\n\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 out.write(new byte[1000]);
@@ -571,6 +576,7 @@ class WorkerSessionTests {
         Session row = new Session(
                 account.id(),
                 "test",
+                UUID.randomUUID().toString(),
                 environment,
                 NetworkLevel.OFF,
                 List.of(),
@@ -665,7 +671,9 @@ class WorkerSessionTests {
     }
 
     private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(PATIENCE);
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + accessKey.value())
+                .timeout(PATIENCE);
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder request) {

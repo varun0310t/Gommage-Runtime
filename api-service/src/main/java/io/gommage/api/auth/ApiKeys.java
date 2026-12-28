@@ -42,8 +42,8 @@ public class ApiKeys {
             throw new ApiKeyException("Account " + accountName + " already has a key called " + keyName
                     + ". A name is used only once, also after its key is revoked.");
         }
-        String key = ApiKeyFormat.newKey();
-        keys.save(new ApiKey(account.getId(), keyName, ApiKeyFormat.hash(key)));
+        String key = KeyFormat.API_KEY.newKey();
+        keys.save(new ApiKey(account.getId(), keyName, KeyFormat.hash(key)));
         return key;
     }
 
@@ -73,10 +73,10 @@ public class ApiKeys {
 
     /** Empty for a key that was never made or has been revoked. */
     public Optional<Caller> callerOf(String key) {
-        if (!ApiKeyFormat.looksRight(key)) {
+        if (!KeyFormat.API_KEY.looksRight(key)) {
             return Optional.empty();
         }
-        return keys.findByHashAndRevokedAtIsNull(ApiKeyFormat.hash(key))
+        return keys.findByHashAndRevokedAtIsNull(KeyFormat.hash(key))
                 .map(found -> new Caller(found.getAccountId(), found.getName()));
     }
 

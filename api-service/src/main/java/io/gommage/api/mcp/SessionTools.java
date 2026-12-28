@@ -75,7 +75,9 @@ public class SessionTools {
                     Starts a session: a sandbox that keeps running between runs, so the files one \
                     run_in_session writes in /workspace are there for the next. Answers with the \
                     sessionId, the languages run_in_session takes in it, what it may reach on the \
-                    network, its size and its limits. Call end_session when done with it.""",
+                    network, its size and its limits. Also with filesUrl, where its files are \
+                    downloaded and uploaded, and filesKey, the bearer token for it. Call end_session \
+                    when done with it.""",
             annotations = @McpAnnotations(
                     title = "Start a session",
                     readOnlyHint = false,
@@ -206,7 +208,7 @@ public class SessionTools {
             name = "get_file",
             description = "Shows one file from a session's /workspace. A PNG, JPEG, GIF or WebP image of up to "
                     + MAX_IMAGE_MB + " MB comes back as an image to look at, and a UTF-8 text file of up to "
-                    + MAX_TEXT_KB + " KB as its text. Any other file comes back as a link to download it from.",
+                    + MAX_TEXT_KB + " KB as its text. Any other file comes back as the command that downloads it.",
             annotations = @McpAnnotations(
                     title = "Show a file of a session",
                     readOnlyHint = true,
@@ -218,9 +220,10 @@ public class SessionTools {
             @McpToolParam(description = "The file's path, relative to /workspace, such as plots/sales.png")
                     String path) {
         return results.contents(() -> {
+            Caller caller = Caller.current();
             UUID id = ToolResults.uuid("sessionId", sessionId);
             String file = WorkspacePaths.normalize(path);
-            Download download = sessionService.download(Caller.current(), id, file, SessionTools::read);
+            Download download = sessionService.download(caller, id, file, SessionTools::read);
             if (download.content() != null) {
                 String imageType = imageType(download.content());
                 if (imageType != null) {
@@ -231,7 +234,7 @@ public class SessionTools {
                     return List.of(TextContent.builder(text).build());
                 }
             }
-            return link(id, file, download.size());
+            return link(sessionService.get(caller, id), file, download.size());
         });
     }
 
@@ -284,12 +287,13 @@ public class SessionTools {
     }
 
     /** The code in the session chose the file's name, so it is quoted for the shell in the curl command. */
-    private static List<Content> link(UUID id, String file, long size) {
-        String url = filesUrl(id) + "/" + WorkspacePaths.inUrl(file);
+    private static List<Content> link(Session session, String file, long size) {
+        String url = filesUrl(session.getId()) + "/" + WorkspacePaths.inUrl(file);
         String name = file.substring(file.lastIndexOf('/') + 1);
         String type = MediaTypeFactory.getMediaType(name).orElse(MediaType.APPLICATION_OCTET_STREAM).toString();
         String text = file + " is " + size + " bytes of " + type + ", which get_file does not show. Download it with: "
-                + "curl -o " + shellQuoted(name) + " " + shellQuoted(url);
+                + "curl -H 'Authorization: Bearer " + session.getFilesKey() + "' -o " + shellQuoted(name) + " "
+                + shellQuoted(url);
         ResourceLink link = ResourceLink.builder().name(name).uri(url).mimeType(type).size(size).build();
         return List.of(TextContent.builder(text).build(), link);
     }
