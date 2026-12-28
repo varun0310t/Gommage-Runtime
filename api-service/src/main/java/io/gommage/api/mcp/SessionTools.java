@@ -5,6 +5,7 @@ import io.gommage.api.session.CreateSessionRequest;
 import io.gommage.api.session.SessionExecRequest;
 import io.gommage.api.session.SessionProperties;
 import io.gommage.api.session.SessionService;
+import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -157,6 +158,32 @@ public class SessionTools {
 
     /** The hints: it only reads, and the same call gives the same answer while nothing changes. */
     @McpTool(
+            name = "list_sessions",
+            description = "Lists this account's sessions, newest first and " + ToolResults.PAGE_SIZE + " to a page, "
+                    + "each as start_session answers. Agents with keys of the same account share their sessions: "
+                    + "createdBy names the key one was started with, and you can go on in one that another agent "
+                    + "started. That agent may still be using it, so end a session you did not start only when "
+                    + "asked to.",
+            annotations = @McpAnnotations(
+                    title = "List sessions",
+                    readOnlyHint = true,
+                    destructiveHint = false,
+                    idempotentHint = true,
+                    openWorldHint = false))
+    public CallToolResult listSessions(
+            @McpToolParam(required = false, description = "Only sessions with this status. ACTIVE if left out: "
+                    + "the ones that run_in_session takes")
+                    SessionStatus status,
+            @McpToolParam(required = false, description = "Which page, counted from 0. The first if left out")
+                    Integer page) {
+        SessionStatus wanted = status == null ? SessionStatus.ACTIVE : status;
+        return results.answer(() -> SessionListResult.of(
+                sessionService.list(Caller.current(), wanted, ToolResults.page(page), ToolResults.PAGE_SIZE)
+                        .map(this::resultOf)));
+    }
+
+    /** The hints: as for list_sessions. */
+    @McpTool(
             name = "list_files",
             description = """
                     Lists the files and folders in a session's /workspace: the path of each, \
@@ -174,7 +201,7 @@ public class SessionTools {
                 () -> sessionService.listFiles(Caller.current(), ToolResults.uuid("sessionId", sessionId)));
     }
 
-    /** The hints: as for list_files. */
+    /** The hints: as for list_sessions. */
     @McpTool(
             name = "get_file",
             description = "Shows one file from a session's /workspace. A PNG, JPEG, GIF or WebP image of up to "

@@ -1,10 +1,13 @@
 package io.gommage.jobstore;
 
 import io.gommage.common.session.SessionEndReason;
+import io.gommage.common.session.SessionStatus;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +21,10 @@ public interface SessionRepository extends JpaRepository<Session, UUID> {
 
     /** Empty for another account's session, as for one that does not exist. */
     Optional<Session> findByIdAndAccountId(UUID id, UUID accountId);
+
+    Page<Session> findByAccountId(UUID accountId, Pageable pageable);
+
+    Page<Session> findByAccountIdAndStatus(UUID accountId, SessionStatus status, Pageable pageable);
 
     @Query("select s.id from Session s where s.workerId = :workerId and s.status in (STARTING, ACTIVE)")
     List<UUID> findLiveIdsOfWorker(String workerId);

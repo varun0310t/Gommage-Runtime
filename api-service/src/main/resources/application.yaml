@@ -75,6 +75,12 @@ spring:
           ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it started, and its
           files go with it. Call end_session when done, so its place on the worker is freed.
 
+          Agents with keys of the same account share its jobs and sessions. list_sessions lists the
+          sessions that are running and list_jobs the runs of run_code, each with createdBy, the
+          name of the key it was started with. To go on in a session another agent started, call
+          run_in_session with its sessionId. That agent may still be using it, so end a session you
+          did not start only when asked to.
+
           In an environment with network access, programs reach the internet through a proxy that
           is already set in HTTP_PROXY and HTTPS_PROXY, on ports 80 and 443 only. Other ports, git
           over SSH, raw sockets and DNS lookups do not work. pip install puts pure-Python packages

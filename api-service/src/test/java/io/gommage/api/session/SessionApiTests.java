@@ -483,6 +483,50 @@ class SessionApiTests {
     }
 
     @Test
+    void listReturnsSessionsNewestFirstInPages() {
+        worker("w1", 8);
+        UUID first = createdSession();
+        UUID second = createdSession();
+        UUID third = createdSession();
+
+        MvcTestResult pageOne = mvc.get().uri(SESSIONS + "?size=2").exchange();
+        assertThat(pageOne).hasStatusOk();
+        assertThat(pageOne).bodyJson().extractingPath("$.sessions[*].id").asArray()
+                .containsExactly(third.toString(), second.toString());
+        assertThat(pageOne).bodyJson().extractingPath("$.totalSessions").isEqualTo(3);
+        assertThat(pageOne).bodyJson().extractingPath("$.totalPages").isEqualTo(2);
+        // Each one whole.
+        assertThat(json.readTree(bodyOf(pageOne)).at("/sessions/0")).isEqualTo(json.readTree(bodyOf(get(third))));
+
+        assertThat(mvc.get().uri(SESSIONS + "?size=2&page=1"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(first.toString());
+    }
+
+    @Test
+    void listFiltersByStatus() {
+        worker("w1", 8);
+        String active = createdSession().toString();
+        String ended = createdSession().toString();
+        delete(UUID.fromString(ended));
+
+        assertThat(mvc.get().uri(SESSIONS + "?status=ACTIVE"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(active);
+        assertThat(mvc.get().uri(SESSIONS + "?status=ENDED"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(ended);
+        assertThat(mvc.get().uri(SESSIONS + "?status=STARTING"))
+                .bodyJson().extractingPath("$.sessions").asArray().isEmpty();
+        // An empty status means no filter, as in the job list.
+        assertThat(mvc.get().uri(SESSIONS + "?status="))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(ended, active);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"?status=BOGUS", "?page=-1", "?page=2147483647", "?size=0", "?size=101"})
+    void listRejectsInvalidParameters(String query) {
+        assertThat(mvc.get().uri(SESSIONS + query)).hasStatus(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void deleteEndsTheSessionAsClosedAndTellsItsWorker() {
         FakeWorker fake = worker("w1", 8);
         UUID id = createdSession();

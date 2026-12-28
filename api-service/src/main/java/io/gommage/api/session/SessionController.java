@@ -2,6 +2,7 @@ package io.gommage.api.session;
 
 import io.gommage.api.auth.Caller;
 import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.common.session.WorkspacePaths;
@@ -9,6 +10,8 @@ import io.gommage.jobstore.Session;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -30,6 +33,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.DisconnectedClientHelper;
 
@@ -68,6 +72,14 @@ public class SessionController {
     @GetMapping("/{id}")
     public SessionResponse get(@PathVariable UUID id) {
         return SessionResponse.from(sessionService.get(Caller.current(), id));
+    }
+
+    @GetMapping
+    public SessionListResponse list(
+            @RequestParam(required = false) SessionStatus status,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return SessionListResponse.from(sessionService.list(Caller.current(), status, page, size));
     }
 
     /** Answers once the exec has ended. An exec sent while another runs waits for its turn first. */

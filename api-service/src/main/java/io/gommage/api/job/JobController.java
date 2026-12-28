@@ -65,7 +65,8 @@ public class JobController {
     @GetMapping
     public JobListResponse list(
             @RequestParam(required = false) JobStatus status,
-            @RequestParam(defaultValue = "0") @Min(0) int page,
+            // No list is that long. The rows to skip are counted in an int, which a higher page could overflow.
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return JobListResponse.from(jobService.list(Caller.current(), status, page, size));
     }

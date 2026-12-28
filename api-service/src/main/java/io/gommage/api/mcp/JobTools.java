@@ -3,6 +3,7 @@ package io.gommage.api.mcp;
 import io.gommage.api.auth.Caller;
 import io.gommage.api.job.JobService;
 import io.gommage.api.job.SubmitJobRequest;
+import io.gommage.common.job.JobStatus;
 import io.gommage.jobstore.Job;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import org.springframework.ai.mcp.annotation.McpTool;
@@ -84,6 +85,28 @@ public class JobTools {
     public CallToolResult getJob(@McpToolParam(description = "The jobId that run_code answered with") String jobId) {
         return results.answer(
                 () -> JobResult.of(jobService.get(Caller.current(), ToolResults.uuid("jobId", jobId))));
+    }
+
+    @McpTool(
+            name = "list_jobs",
+            description = "Lists this account's jobs, which are the runs of run_code, newest first and "
+                    + ToolResults.PAGE_SIZE + " to a page: the jobId, status and language of each, when it was "
+                    + "submitted and when it ended, and createdBy, the name of the key it was submitted with. "
+                    + "Agents with keys of the same account share this list. Call get_job with a jobId for its "
+                    + "output.",
+            annotations = @McpAnnotations(
+                    title = "List jobs",
+                    readOnlyHint = true,
+                    destructiveHint = false,
+                    idempotentHint = true,
+                    openWorldHint = false))
+    public CallToolResult listJobs(
+            @McpToolParam(required = false, description = "Only jobs with this status. Every status if left out")
+                    JobStatus status,
+            @McpToolParam(required = false, description = "Which page, counted from 0. The first if left out")
+                    Integer page) {
+        return results.answer(() -> JobListResult.of(
+                jobService.list(Caller.current(), status, ToolResults.page(page), ToolResults.PAGE_SIZE)));
     }
 
     /**

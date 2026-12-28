@@ -110,9 +110,11 @@ class SeparateAccountsTests {
 
     @Test
     void whatAnAgentStartsWithAToolBelongsToItsAccountToo() throws Exception {
-        String session = startedSessionWithTheTool(agent2);
+        startedSessionWithTheTool(agent2);
 
-        assertThat(read(get(claudeCode, SESSIONS + "/" + session), "$.createdBy")).isEqualTo("agent-2");
+        String list = call(claudeCode, "list_sessions", Map.of()).text();
+        assertThat(read(list, "$.sessions[0].createdBy")).isEqualTo("agent-2");
+        String session = read(list, "$.sessions[0].sessionId");
         ToolAnswer run = call(claudeCode, "run_in_session",
                 Map.of("sessionId", session, "language", "shell", "code", "ls"));
         assertThat(run.isError()).as(run.text()).isFalse();
@@ -159,14 +161,11 @@ class SeparateAccountsTests {
         Map<String, String> others = Map.of("language", "shell", "code", "ls", "path", "a.txt");
         List<String> checked = new ArrayList<>();
 
-        List<Map<String, Object>> tools = JsonPath.read(rpc(friend, "tools/list", Map.of()), "$.result.tools[*]");
-        for (Map<String, Object> tool : tools) {
+        for (Map<String, Object> tool : tools()) {
             String name = (String) tool.get("name");
-            List<String> arguments =
-                    List.copyOf(JsonPath.<Map<String, Object>>read(tool, "$.inputSchema.properties").keySet());
             List<String> required =
                     JsonPath.<Map<String, List<String>>>read(tool, "$.inputSchema").getOrDefault("required", List.of());
-            for (String idArgument : arguments.stream().filter(ids::containsKey).toList()) {
+            for (String idArgument : idArguments(tool)) {
                 String unknown = UUID.randomUUID().toString();
                 Map<String, Object> call = new HashMap<>();
                 required.forEach(argument -> call.put(argument, others.get(argument)));
@@ -204,6 +203,21 @@ class SeparateAccountsTests {
         }
     }
 
+    @Test
+    void whatAnAccountStartsChangesNothingInWhatAnotherCanList() throws Exception {
+        Map<String, String> before = everyList(friend);
+
+        String job = submittedJob(claudeCode);
+        String session = startedSession(claudeCode);
+
+        assertThat(everyList(friend)).isEqualTo(before);
+        Map<String, String> mine = everyList(agent2);
+        assertThat(mine.get(JOBS)).contains(job);
+        assertThat(mine.get("list_jobs")).contains(job);
+        assertThat(mine.get(SESSIONS)).contains(session);
+        assertThat(mine.get("list_sessions")).contains(session);
+    }
+
     /** A tool asks its thread who is calling, so two calls must never share one. */
     @Test
     void agentsOfTwoAccountsThatCallAtTheSameTimeAreNotMixedUp() throws Exception {
@@ -230,6 +244,34 @@ class SeparateAccountsTests {
         assertThat(worker.received()).hasSize(askedOfTheWorker);
         assertThat(read(get(claudeCode, JOBS + "/" + job), "$.status")).isEqualTo("QUEUED");
         assertThat(read(get(claudeCode, SESSIONS + "/" + session), "$.status")).isEqualTo("ACTIVE");
+    }
+
+    /** The answers of every endpoint and tool that only reads and asks for no id. */
+    private Map<String, String> everyList(String key) throws Exception {
+        Map<String, String> answers = new HashMap<>();
+        for (Endpoint endpoint : Endpoint.all(requestMappingHandlerMapping)) {
+            if (endpoint.method().equals("GET") && endpoint.pattern().startsWith("/api/") && !endpoint.takesAnId()) {
+                answers.put(endpoint.pattern(), get(key, endpoint.pattern()));
+            }
+        }
+        for (Map<String, Object> tool : tools()) {
+            boolean onlyReads = JsonPath.read(tool, "$.annotations.readOnlyHint");
+            if (onlyReads && idArguments(tool).isEmpty()) {
+                String name = (String) tool.get("name");
+                answers.put(name, call(key, name, Map.of()).text());
+            }
+        }
+        return answers;
+    }
+
+    private List<Map<String, Object>> tools() throws Exception {
+        return JsonPath.read(rpc(friend, "tools/list", Map.of()), "$.result.tools[*]");
+    }
+
+    private static List<String> idArguments(Map<String, Object> tool) {
+        return JsonPath.<Map<String, Object>>read(tool, "$.inputSchema.properties").keySet().stream()
+                .filter(argument -> argument.endsWith("Id"))
+                .toList();
     }
 
     /** No worker takes it, so it stays QUEUED. */

@@ -28,6 +28,10 @@ import java.util.TreeSet;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -174,6 +178,15 @@ public class SessionService {
     public Session get(Caller caller, UUID id) {
         return sessions.findByIdAndAccountId(id, caller.accountId())
                 .orElseThrow(() -> new SessionNotFoundException(id));
+    }
+
+    /** The account's, newest first. A null status means every status. */
+    @Transactional(readOnly = true)
+    public Page<Session> list(Caller caller, SessionStatus status, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
+        return status == null
+                ? sessions.findByAccountId(caller.accountId(), pageable)
+                : sessions.findByAccountIdAndStatus(caller.accountId(), status, pageable);
     }
 
     /** A session whose worker is gone ends here, as WORKER_LOST. */

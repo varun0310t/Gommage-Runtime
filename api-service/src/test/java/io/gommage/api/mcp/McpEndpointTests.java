@@ -72,7 +72,13 @@ class McpEndpointTests {
                     .contains("no network unless a session's environment gives some")
                     .contains("through a proxy that is already set in HTTP_PROXY and HTTPS_PROXY")
                     .contains("uploads one of up to 1024 MB")
-                    .doesNotContain("${");
+                    .doesNotContain("${")
+                    // Claude Code shows an agent no more than this.
+                    .hasSizeLessThan(4096);
+            assertThat(client.listTools().tools()).allSatisfy(tool -> {
+                assertThat(server.instructions()).contains(tool.name());
+                assertThat(tool.description()).hasSizeLessThan(4096);
+            });
         }
     }
 

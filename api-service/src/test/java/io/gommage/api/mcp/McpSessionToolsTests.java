@@ -13,10 +13,12 @@ import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
 import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
+import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.WorkerRepository;
 import io.modelcontextprotocol.client.McpClient;
@@ -147,12 +149,17 @@ class McpSessionToolsTests {
         assertThat(list.inputSchema().get("required")).asInstanceOf(LIST).containsExactly("sessionId");
         Tool get = tools.get("get_file");
         assertThat(get.inputSchema().get("required")).asInstanceOf(LIST).containsExactlyInAnyOrder("sessionId", "path");
-        assertThat(List.of(list, get)).allSatisfy(tool -> {
+        Tool listSessions = tools.get("list_sessions");
+        assertThat(listSessions.inputSchema().getOrDefault("required", List.of())).asInstanceOf(LIST).isEmpty();
+        // So the model knows which there are.
+        assertThat(JsonPath.<List<String>>read(listSessions.inputSchema(), "$.properties.status.enum"))
+                .containsExactly("STARTING", "ACTIVE", "ENDED");
+        assertThat(List.of(list, get, listSessions)).allSatisfy(tool -> {
             assertThat(tool.annotations().readOnlyHint()).isTrue();
             assertThat(tool.annotations().idempotentHint()).isTrue();
         });
 
-        assertThat(List.of(start, run, end, list, get))
+        assertThat(List.of(start, run, end, list, get, listSessions))
                 .allSatisfy(tool -> assertThat(tool.annotations().openWorldHint()).isFalse());
     }
 
@@ -225,7 +232,8 @@ class McpSessionToolsTests {
         CallToolResult ended = call("end_session", Map.of("sessionId", id));
         assertThat(ended.isError()).isFalse();
         assertThat(answer(ended))
-                .containsOnly(entry("sessionId", id), entry("status", "ENDED"), entry("endReason", "CLOSED"));
+                .containsOnlyKeys("sessionId", "status", "createdBy", "createdAt", "endedAt", "endReason")
+                .contains(entry("sessionId", id), entry("status", "ENDED"), entry("endReason", "CLOSED"));
         assertThat(sessions.findById(UUID.fromString(id)).orElseThrow().getEndReason())
                 .isEqualTo(SessionEndReason.CLOSED);
 
@@ -241,6 +249,52 @@ class McpSessionToolsTests {
 
         // Ending it again is no error, and the answer stays the same.
         assertThat(text(call("end_session", Map.of("sessionId", id)))).isEqualTo(text(ended));
+    }
+
+    @Test
+    void listSessionsAnswersAsStartSessionDid() {
+        worker(WORKER, 8);
+        Map<String, Object> older = answer(call("start_session", Map.of()));
+        Map<String, Object> newer = answer(call("start_session", Map.of("size", "medium")));
+
+        Map<String, Object> list = answer(call("list_sessions", Map.of()));
+
+        assertThat(list)
+                .containsEntry("sessions", List.of(newer, older))
+                .containsEntry("page", 0)
+                .containsEntry("totalPages", 1)
+                .containsEntry("totalSessions", 2);
+        assertThat(newer).containsEntry("createdBy", TestKey.NAME).containsKey("createdAt");
+    }
+
+    /** Nothing can be run in the others, and after a day there would be many of them. */
+    @Test
+    void listSessionsShowsOnlyActiveOnesUnlessAskedForOthers() {
+        worker(WORKER, 8);
+        Map<String, Object> active = answer(call("start_session", Map.of()));
+        Map<String, Object> ended = answer(call("end_session", Map.of("sessionId", startedSession())));
+
+        assertThat(answer(call("list_sessions", Map.of()))).containsEntry("sessions", List.of(active));
+        assertThat(answer(call("list_sessions", Map.of("status", "ENDED")))).containsEntry("sessions", List.of(ended));
+        assertThat(answer(call("list_sessions", Map.of("status", "STARTING")))).containsEntry("sessions", List.of());
+    }
+
+    @Test
+    void listSessionsGoesOnToTheNextPage() {
+        Caller owner = testKey.caller();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i <= ToolResults.PAGE_SIZE; i++) {
+            ids.addFirst(sessions.save(new Session(owner.accountId(), owner.keyName(), "python", NetworkLevel.OFF,
+                    List.of(), "small", 500, 512, 256, 64, 600, 3600, WORKER)).getId().toString());
+        }
+
+        String first = text(call("list_sessions", Map.of("status", "STARTING")));
+        String second = text(call("list_sessions", Map.of("status", "STARTING", "page", 1)));
+
+        assertThat(JsonPath.<Integer>read(first, "$.totalPages")).isEqualTo(2);
+        assertThat(JsonPath.<List<String>>read(first, "$.sessions[*].sessionId"))
+                .isEqualTo(ids.subList(0, ToolResults.PAGE_SIZE));
+        assertThat(JsonPath.<List<String>>read(second, "$.sessions[*].sessionId")).containsExactly(ids.getLast());
     }
 
     @Test

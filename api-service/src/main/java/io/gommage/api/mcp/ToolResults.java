@@ -35,6 +35,12 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 class ToolResults {
 
+    /** Of a list. Small, because the answer goes into the model's context. */
+    static final int PAGE_SIZE = 20;
+
+    /** As in the REST API's lists. */
+    private static final int MAX_PAGE = 1_000_000;
+
     private static final Logger log = LoggerFactory.getLogger(ToolResults.class);
 
     private final JsonMapper json;
@@ -101,6 +107,17 @@ class ToolResults {
         } catch (IllegalArgumentException e) {
             throw new InvalidArgumentsException(name + " must be a UUID");
         }
+    }
+
+    /** @param page the argument as the agent sent it. Null for the first page. */
+    static int page(Integer page) {
+        if (page == null) {
+            return 0;
+        }
+        if (page < 0 || page > MAX_PAGE) {
+            throw new InvalidArgumentsException("page must be from 0 to " + MAX_PAGE);
+        }
+        return page;
     }
 
     private static CallToolResult error(String message) {
