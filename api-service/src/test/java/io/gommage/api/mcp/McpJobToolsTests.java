@@ -7,6 +7,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import com.jayway.jsonpath.JsonPath;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
@@ -19,6 +20,7 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
+import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -65,6 +67,9 @@ class McpJobToolsTests {
     private int port;
 
     @Autowired
+    private TestKey testKey;
+
+    @Autowired
     private JobRepository jobs;
 
     private McpSyncClient client;
@@ -74,6 +79,7 @@ class McpJobToolsTests {
         jobs.deleteAll();
         HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
                 .endpoint("/mcp")
+                .requestBuilder(HttpRequest.newBuilder().header("Authorization", testKey.bearer()))
                 .build();
         client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
         client.initialize();

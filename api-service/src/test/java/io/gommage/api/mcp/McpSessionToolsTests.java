@@ -11,6 +11,7 @@ import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.FakeWorker;
 import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
@@ -81,6 +82,9 @@ class McpSessionToolsTests {
     private int port;
 
     @Autowired
+    private TestKey testKey;
+
+    @Autowired
     private SessionRepository sessions;
 
     @Autowired
@@ -99,6 +103,7 @@ class McpSessionToolsTests {
         workers.deleteAll();
         HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
                 .endpoint("/mcp")
+                .requestBuilder(HttpRequest.newBuilder().header("Authorization", testKey.bearer()))
                 .build();
         client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
         client.initialize();
@@ -396,7 +401,8 @@ class McpSessionToolsTests {
                 .endsWith("curl -o 'it'\\''s a;b.bin' '" + url + "'");
         assertThat(((ResourceLink) result.content().get(1)).uri()).isEqualTo(url);
         try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<byte[]> download = http.send(HttpRequest.newBuilder(URI.create(url)).build(), BodyHandlers.ofByteArray());
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).header("Authorization", testKey.bearer()).build();
+            HttpResponse<byte[]> download = http.send(request, BodyHandlers.ofByteArray());
             assertThat(download.statusCode()).isEqualTo(200);
             assertThat(download.body()).isEqualTo(content);
         }
