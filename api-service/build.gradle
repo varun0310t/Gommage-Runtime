@@ -5,9 +5,15 @@ plugins {
 dependencies {
     implementation project(':common')
     implementation project(':job-store')
+    // The website's pages, already built.
+    runtimeOnly project(':website')
     implementation libs.spring.boot.starter.webmvc
     implementation libs.spring.boot.starter.validation
     implementation libs.spring.boot.starter.kafka
+    // Spring Security, and its part that takes a key from the Authorization header.
+    implementation libs.spring.boot.starter.security.oauth2.resource.server
+    // And its part that signs people in with GitHub, for the website.
+    implementation libs.spring.boot.starter.security.oauth2.client
     // The MCP endpoint for AI agents, at /mcp.
     implementation platform(libs.spring.ai.bom)
     implementation libs.spring.ai.starter.mcp.server.webmvc

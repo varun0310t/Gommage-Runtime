@@ -15,15 +15,19 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "workers")
-public class Worker {
+public class Worker implements WorkerAccess {
 
     /** The same id it puts on the jobs it claims. */
     @Id
     private String id;
 
-    /** Its internal port, such as http://127.0.0.1:8081. */
+    /** Its internal port. */
     @Column(nullable = false)
     private String baseUrl;
+
+    /** What a caller of that port has to show. */
+    @Column(nullable = false)
+    private String accessKey;
 
     @Column(nullable = false)
     private int maxSessions;
@@ -47,12 +51,19 @@ public class Worker {
         // for JPA
     }
 
+    @Override
     public String getId() {
         return id;
     }
 
+    @Override
     public String getBaseUrl() {
         return baseUrl;
+    }
+
+    @Override
+    public String getAccessKey() {
+        return accessKey;
     }
 
     public int getMaxSessions() {

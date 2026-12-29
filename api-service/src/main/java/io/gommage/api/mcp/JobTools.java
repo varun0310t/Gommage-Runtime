@@ -1,7 +1,9 @@
 package io.gommage.api.mcp;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.job.JobService;
 import io.gommage.api.job.SubmitJobRequest;
+import io.gommage.common.job.JobStatus;
 import io.gommage.jobstore.Job;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import org.springframework.ai.mcp.annotation.McpTool;
@@ -63,8 +65,9 @@ public class JobTools {
         SubmitJobRequest request = new SubmitJobRequest(
                 language, code, stdin, new SubmitJobRequest.Limits(cpuMillicores, memoryMb, timeoutSec));
         return results.answer(() -> {
-            Job job = jobService.submit(results.validated(request));
-            return JobResult.of(waitForEnd(job));
+            Caller caller = Caller.current();
+            Job job = jobService.submit(caller, results.validated(request));
+            return JobResult.of(waitForEnd(caller, job));
         });
     }
 
@@ -80,14 +83,37 @@ public class JobTools {
                     idempotentHint = true,
                     openWorldHint = false))
     public CallToolResult getJob(@McpToolParam(description = "The jobId that run_code answered with") String jobId) {
-        return results.answer(() -> JobResult.of(jobService.get(ToolResults.uuid("jobId", jobId))));
+        return results.answer(
+                () -> JobResult.of(jobService.get(Caller.current(), ToolResults.uuid("jobId", jobId))));
+    }
+
+    @McpTool(
+            name = "list_jobs",
+            description = "Lists this account's jobs, which are the runs of run_code, newest first and "
+                    + ToolResults.PAGE_SIZE + " to a page: the jobId, status and language of each, when it was "
+                    + "submitted and when it ended, and createdBy, the name of the key it was submitted with. "
+                    + "Agents with keys of the same account share this list. Call get_job with a jobId for its "
+                    + "output.",
+            annotations = @McpAnnotations(
+                    title = "List jobs",
+                    readOnlyHint = true,
+                    destructiveHint = false,
+                    idempotentHint = true,
+                    openWorldHint = false))
+    public CallToolResult listJobs(
+            @McpToolParam(required = false, description = "Only jobs with this status. Every status if left out")
+                    JobStatus status,
+            @McpToolParam(required = false, description = "Which page, counted from 0. The first if left out")
+                    Integer page) {
+        return results.answer(() -> JobListResult.of(
+                jobService.list(Caller.current(), status, ToolResults.page(page), ToolResults.PAGE_SIZE)));
     }
 
     /**
      * Returns the job as last read, ended or not, once gommage.mcp.max-wait has passed. Holding the
      * HTTP request open meanwhile costs little: a sleeping virtual thread holds no OS thread.
      */
-    private Job waitForEnd(Job job) {
+    private Job waitForEnd(Caller caller, Job job) {
         long deadline = System.nanoTime() + properties.maxWait().toNanos();
         while (!job.getStatus().isFinal() && System.nanoTime() - deadline < 0) {
             try {
@@ -97,7 +123,7 @@ public class JobTools {
                 Thread.currentThread().interrupt();
                 break;
             }
-            job = jobService.get(job.getId());
+            job = jobService.get(caller, job.getId());
         }
         return job;
     }

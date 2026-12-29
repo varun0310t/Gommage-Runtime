@@ -1,9 +1,11 @@
 package io.gommage.api.mcp;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.api.session.CreateSessionRequest;
 import io.gommage.api.session.SessionExecRequest;
 import io.gommage.api.session.SessionProperties;
 import io.gommage.api.session.SessionService;
+import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -73,7 +75,9 @@ public class SessionTools {
                     Starts a session: a sandbox that keeps running between runs, so the files one \
                     run_in_session writes in /workspace are there for the next. Answers with the \
                     sessionId, the languages run_in_session takes in it, what it may reach on the \
-                    network, its size and its limits. Call end_session when done with it.""",
+                    network, its size and its limits. Also with filesUrl, where its files are \
+                    downloaded and uploaded, and filesKey, the bearer token for it. Call end_session \
+                    when done with it.""",
             annotations = @McpAnnotations(
                     title = "Start a session",
                     readOnlyHint = false,
@@ -99,7 +103,7 @@ public class SessionTools {
                 environment == null ? DEFAULT_ENVIRONMENT : environment,
                 size,
                 new CreateSessionRequest.Limits(idleTimeoutSec, maxLifetimeSec));
-        return results.answer(() -> resultOf(sessionService.create(results.validated(request))));
+        return results.answer(() -> resultOf(sessionService.create(Caller.current(), results.validated(request))));
     }
 
     /** The hints: the code can change or delete the files earlier runs left, so it may destroy data. */
@@ -128,8 +132,8 @@ public class SessionTools {
                     + "The server default if left out")
                     Integer timeoutSec) {
         SessionExecRequest request = new SessionExecRequest(language, code, stdin, timeoutSec);
-        return results.answer(
-                () -> sessionService.exec(ToolResults.uuid("sessionId", sessionId), results.validated(request)));
+        return results.answer(() -> sessionService.exec(
+                Caller.current(), ToolResults.uuid("sessionId", sessionId), results.validated(request)));
     }
 
     /** The hints: it removes the session's files, and ending a session twice changes nothing more. */
@@ -147,13 +151,40 @@ public class SessionTools {
     public CallToolResult endSession(
             @McpToolParam(description = "The sessionId that start_session answered with") String sessionId) {
         return results.answer(() -> {
+            Caller caller = Caller.current();
             UUID id = ToolResults.uuid("sessionId", sessionId);
-            sessionService.delete(id);
-            return resultOf(sessionService.get(id));
+            sessionService.delete(caller, id);
+            return resultOf(sessionService.get(caller, id));
         });
     }
 
     /** The hints: it only reads, and the same call gives the same answer while nothing changes. */
+    @McpTool(
+            name = "list_sessions",
+            description = "Lists this account's sessions, newest first and " + ToolResults.PAGE_SIZE + " to a page, "
+                    + "each as start_session answers. Agents with keys of the same account share their sessions: "
+                    + "createdBy names the key one was started with, and you can go on in one that another agent "
+                    + "started. That agent may still be using it, so end a session you did not start only when "
+                    + "asked to.",
+            annotations = @McpAnnotations(
+                    title = "List sessions",
+                    readOnlyHint = true,
+                    destructiveHint = false,
+                    idempotentHint = true,
+                    openWorldHint = false))
+    public CallToolResult listSessions(
+            @McpToolParam(required = false, description = "Only sessions with this status. ACTIVE if left out: "
+                    + "the ones that run_in_session takes")
+                    SessionStatus status,
+            @McpToolParam(required = false, description = "Which page, counted from 0. The first if left out")
+                    Integer page) {
+        SessionStatus wanted = status == null ? SessionStatus.ACTIVE : status;
+        return results.answer(() -> SessionListResult.of(
+                sessionService.list(Caller.current(), wanted, ToolResults.page(page), ToolResults.PAGE_SIZE)
+                        .map(this::resultOf)));
+    }
+
+    /** The hints: as for list_sessions. */
     @McpTool(
             name = "list_files",
             description = """
@@ -168,15 +199,16 @@ public class SessionTools {
                     openWorldHint = false))
     public CallToolResult listFiles(
             @McpToolParam(description = "The sessionId that start_session answered with") String sessionId) {
-        return results.answer(() -> sessionService.listFiles(ToolResults.uuid("sessionId", sessionId)));
+        return results.answer(
+                () -> sessionService.listFiles(Caller.current(), ToolResults.uuid("sessionId", sessionId)));
     }
 
-    /** The hints: as for list_files. */
+    /** The hints: as for list_sessions. */
     @McpTool(
             name = "get_file",
             description = "Shows one file from a session's /workspace. A PNG, JPEG, GIF or WebP image of up to "
                     + MAX_IMAGE_MB + " MB comes back as an image to look at, and a UTF-8 text file of up to "
-                    + MAX_TEXT_KB + " KB as its text. Any other file comes back as a link to download it from.",
+                    + MAX_TEXT_KB + " KB as its text. Any other file comes back as the command that downloads it.",
             annotations = @McpAnnotations(
                     title = "Show a file of a session",
                     readOnlyHint = true,
@@ -188,9 +220,10 @@ public class SessionTools {
             @McpToolParam(description = "The file's path, relative to /workspace, such as plots/sales.png")
                     String path) {
         return results.contents(() -> {
+            Caller caller = Caller.current();
             UUID id = ToolResults.uuid("sessionId", sessionId);
             String file = WorkspacePaths.normalize(path);
-            Download download = sessionService.download(id, file, SessionTools::read);
+            Download download = sessionService.download(caller, id, file, SessionTools::read);
             if (download.content() != null) {
                 String imageType = imageType(download.content());
                 if (imageType != null) {
@@ -201,7 +234,7 @@ public class SessionTools {
                     return List.of(TextContent.builder(text).build());
                 }
             }
-            return link(id, file, download.size());
+            return link(sessionService.get(caller, id), file, download.size());
         });
     }
 
@@ -254,12 +287,13 @@ public class SessionTools {
     }
 
     /** The code in the session chose the file's name, so it is quoted for the shell in the curl command. */
-    private static List<Content> link(UUID id, String file, long size) {
-        String url = filesUrl(id) + "/" + WorkspacePaths.inUrl(file);
+    private static List<Content> link(Session session, String file, long size) {
+        String url = filesUrl(session.getId()) + "/" + WorkspacePaths.inUrl(file);
         String name = file.substring(file.lastIndexOf('/') + 1);
         String type = MediaTypeFactory.getMediaType(name).orElse(MediaType.APPLICATION_OCTET_STREAM).toString();
         String text = file + " is " + size + " bytes of " + type + ", which get_file does not show. Download it with: "
-                + "curl -o " + shellQuoted(name) + " " + shellQuoted(url);
+                + "curl -H 'Authorization: Bearer " + session.getFilesKey() + "' -o " + shellQuoted(name) + " "
+                + shellQuoted(url);
         ResourceLink link = ResourceLink.builder().name(name).uri(url).mimeType(type).size(size).build();
         return List.of(TextContent.builder(text).build(), link);
     }

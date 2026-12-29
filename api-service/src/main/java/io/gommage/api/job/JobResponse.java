@@ -6,7 +6,11 @@ import io.gommage.jobstore.Job;
 import java.time.Instant;
 import java.util.UUID;
 
-/** The result fields are null until the job has finished. failureReason is set only for FAILED. */
+/**
+ * The result fields are null until the job has finished. failureReason is set only for FAILED.
+ *
+ * @param createdBy the name of the key it was submitted with. Null for a job from before there were keys.
+ */
 public record JobResponse(
         UUID id,
         JobStatus status,
@@ -17,6 +21,7 @@ public record JobResponse(
         boolean outputTruncated,
         Long durationMs,
         Long peakMemoryBytes,
+        String createdBy,
         Instant createdAt,
         Instant startedAt,
         Instant finishedAt) {
@@ -32,6 +37,7 @@ public record JobResponse(
                 job.isOutputTruncated(),
                 job.getDurationMs(),
                 job.getPeakMemoryBytes(),
+                job.getCreatedBy(),
                 job.getCreatedAt(),
                 job.getStartedAt(),
                 job.getFinishedAt());

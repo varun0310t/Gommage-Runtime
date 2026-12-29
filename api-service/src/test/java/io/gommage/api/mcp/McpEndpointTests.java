@@ -3,6 +3,7 @@ package io.gommage.api.mcp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -16,6 +17,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -42,6 +44,9 @@ class McpEndpointTests {
     @LocalServerPort
     private int port;
 
+    @Autowired
+    private TestKey testKey;
+
     @Test
     void anAgentConnectsAndLearnsWhatTheServerIs() {
         try (McpSyncClient client = client()) {
@@ -67,7 +72,13 @@ class McpEndpointTests {
                     .contains("no network unless a session's environment gives some")
                     .contains("through a proxy that is already set in HTTP_PROXY and HTTPS_PROXY")
                     .contains("uploads one of up to 1024 MB")
-                    .doesNotContain("${");
+                    .doesNotContain("${")
+                    // Claude Code shows an agent no more than this.
+                    .hasSizeLessThan(4096);
+            assertThat(client.listTools().tools()).allSatisfy(tool -> {
+                assertThat(server.instructions()).contains(tool.name());
+                assertThat(tool.description()).hasSizeLessThan(4096);
+            });
         }
     }
 
@@ -96,7 +107,7 @@ class McpEndpointTests {
 
     @Test
     void theOriginCheckLeavesTheRestApiAlone() throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(uri("/api/v1/jobs"))
+        HttpRequest request = request("/api/v1/jobs")
                 .header("Origin", "http://evil.example")
                 .build();
 
@@ -108,13 +119,14 @@ class McpEndpointTests {
     private McpSyncClient client() {
         HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
                 .endpoint("/mcp")
+                .requestBuilder(HttpRequest.newBuilder().header("Authorization", testKey.bearer()))
                 .build();
         return McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
     }
 
     /** A JSON-RPC request as curl or Postman would send it, with no MCP client in between. */
     private HttpResponse<String> postToMcp(String body, String origin) throws IOException, InterruptedException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri("/mcp"))
+        HttpRequest.Builder request = request("/mcp")
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
@@ -124,7 +136,8 @@ class McpEndpointTests {
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private URI uri(String path) {
-        return URI.create("http://localhost:" + port + path);
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", testKey.bearer());
     }
 }

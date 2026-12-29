@@ -3,7 +3,9 @@ package io.gommage.api.stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobOutputMessage;
 import io.gommage.common.messaging.JobOutputMessage.Kind;
@@ -62,6 +64,9 @@ class JobStreamTests {
 
     @LocalServerPort
     private int port;
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private JobRepository jobs;
@@ -199,7 +204,7 @@ class JobStreamTests {
         UUID id = jobs.save(python()).getId(); // still QUEUED, so no worker will ever speak for it
         try (Watcher watcher = watch(id)) {
             HttpResponse<String> cancelled = http.send(
-                    HttpRequest.newBuilder(uri("/api/v1/jobs/" + id + "/cancel"))
+                    request("/api/v1/jobs/" + id + "/cancel")
                             .POST(HttpRequest.BodyPublishers.noBody())
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -285,7 +290,7 @@ class JobStreamTests {
     @Test
     void anUnknownJobIs404() throws Exception {
         HttpResponse<String> response = http.send(
-                HttpRequest.newBuilder(uri("/api/v1/jobs/" + UUID.randomUUID() + "/stream"))
+                request("/api/v1/jobs/" + UUID.randomUUID() + "/stream")
                         .header("Accept", "text/event-stream")
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
@@ -298,7 +303,7 @@ class JobStreamTests {
     @Test
     void anIdThatIsNotAUuidIs400() throws Exception {
         HttpResponse<String> response = http.send(
-                HttpRequest.newBuilder(uri("/api/v1/jobs/not-a-uuid/stream")).build(),
+                request("/api/v1/jobs/not-a-uuid/stream").build(),
                 HttpResponse.BodyHandlers.ofString());
 
         assertThat(response.statusCode()).isEqualTo(400);
@@ -306,8 +311,9 @@ class JobStreamTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    private static Job python() {
-        return new Job("python", "print('hello')", null, 500, 256, 10);
+    private Job python() {
+        Caller owner = testKey.caller();
+        return new Job(owner.accountId(), owner.keyName(), "python", "print('hello')", null, 500, 256, 10);
     }
 
     /** As a worker leaves it while it runs the job. */
@@ -331,8 +337,9 @@ class JobStreamTests {
         kafka.send(Topics.JOB_OUTPUT, id.toString(), json.writeValueAsString(JobOutputMessage.end(id)));
     }
 
-    private URI uri(String path) {
-        return URI.create("http://localhost:" + port + path);
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", testKey.bearer());
     }
 
     private Watcher watch(UUID id) throws Exception {
@@ -362,7 +369,7 @@ class JobStreamTests {
 
         Watcher(UUID id, String lastEventId) throws Exception {
             HttpRequest.Builder request =
-                    HttpRequest.newBuilder(uri("/api/v1/jobs/" + id + "/stream")).header("Accept", "text/event-stream");
+                    request("/api/v1/jobs/" + id + "/stream").header("Accept", "text/event-stream");
             if (lastEventId != null) {
                 request.header("Last-Event-ID", lastEventId);
             }

@@ -75,6 +75,12 @@ spring:
           ${gommage.sessions.default-limits.max-lifetime-sec} seconds after it started, and its
           files go with it. Call end_session when done, so its place on the worker is freed.
 
+          Agents with keys of the same account share its jobs and sessions. list_sessions lists the
+          sessions that are running and list_jobs the runs of run_code, each with createdBy, the
+          name of the key it was started with. To go on in a session another agent started, call
+          run_in_session with its sessionId. That agent may still be using it, so end a session you
+          did not start only when asked to.
+
           In an environment with network access, programs reach the internet through a proxy that
           is already set in HTTP_PROXY and HTTPS_PROXY, on ports 80 and 443 only. Other ports, git
           over SSH, raw sockets and DNS lookups do not work. pip install puts pure-Python packages
@@ -82,20 +88,43 @@ spring:
           it.
 
           A session's files can be looked at and moved without running code. list_files lists
-          them. get_file shows one: a small image or text file as it is, and any other file as a
-          link to download it from. start_session answers with filesUrl, the REST address of the
-          session's files: GET filesUrl/<path> downloads a file, and PUT filesUrl/<path> uploads
-          one of up to ${gommage.sessions.max-file-mb} MB, creating its folders, as
-          curl -T sales.csv <filesUrl>/data/sales.csv does. Download what you need before the
-          session ends.
+          them. get_file shows one: a small image or text file as it is, and for any other file the
+          command that downloads it. start_session answers with filesUrl, the REST address of the
+          session's files, and filesKey, the key that opens it: GET filesUrl/<path> downloads a
+          file, and PUT filesUrl/<path> uploads one of up to ${gommage.sessions.max-file-mb} MB,
+          creating its folders, as curl -H "Authorization: Bearer <filesKey>" -T sales.csv
+          <filesUrl>/data/sales.csv does. Download what you need before the session ends.
 
 server:
   port: 8080
   # Only this machine can reach the API unless GOMMAGE_API_ADDRESS names another address, such as
-  # 0.0.0.0 for every network: it has no authentication, and anyone who reaches it can run code.
+  # 0.0.0.0 for every network. Keys travel as plain text over HTTP, so then put HTTPS in front of it.
   address: ${GOMMAGE_API_ADDRESS:127.0.0.1}
+  servlet:
+    session:
+      # Only the website has sessions. They are kept in memory, so a restart signs everyone out.
+      timeout: 12h
+      # Never in the address of a page, where someone could copy it.
+      tracking-modes: cookie
+      cookie:
+        name: gommage-session
+        http-only: true
+        # Not sent with a form on another site.
+        same-site: lax
 
 gommage:
+  # Who may sign in to the website with GitHub. The first time, that also makes their account.
+  sign-up:
+    # true lets in everyone on GitHub, and everyone may then run code on the workers.
+    open: ${GOMMAGE_SIGN_UP_OPEN:false}
+    # While it is false, only these people, by their GitHub names and separated by commas. Change the
+    # list when one of them changes their name there: someone else can then take the old one.
+    github-names: ${GOMMAGE_SIGN_UP_GITHUB_NAMES:}
+    # Of an OAuth app made on github.com, under Settings, Developer settings. Its callback URL is this
+    # server's address and /login/oauth2/code/github. Without them, the website takes only API keys.
+    github:
+      client-id: ${GOMMAGE_GITHUB_CLIENT_ID:}
+      client-secret: ${GOMMAGE_GITHUB_CLIENT_SECRET:}
   stream:
     # Keep-alives, ending streams whose END never came, and dropping old output.
     check-every: 5s

@@ -32,6 +32,7 @@ build/
 reports/
 .gradle/
 research_notes/
+docs/
 
 # The Gradle wrapper jar is the one jar that belongs in the repository
 !gradle/wrapper/gradle-wrapper.jar

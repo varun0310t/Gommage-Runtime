@@ -1,6 +1,8 @@
 package io.gommage.api.session;
 
+import io.gommage.api.auth.Caller;
 import io.gommage.common.session.ExecResult;
+import io.gommage.common.session.SessionStatus;
 import io.gommage.common.session.WorkspaceFile;
 import io.gommage.common.session.WorkspaceListing;
 import io.gommage.common.session.WorkspacePaths;
@@ -8,6 +10,8 @@ import io.gommage.jobstore.Session;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -29,6 +33,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.DisconnectedClientHelper;
 
@@ -47,7 +52,7 @@ public class SessionController {
     /** 201 once its container runs. */
     @PostMapping
     public ResponseEntity<SessionResponse> create(@Valid @RequestBody CreateSessionRequest request) {
-        Session session = sessionService.create(request);
+        Session session = sessionService.create(Caller.current(), request);
         return ResponseEntity.created(URI.create("/api/v1/sessions/" + session.getId()))
                 .body(SessionResponse.from(session));
     }
@@ -66,33 +71,41 @@ public class SessionController {
 
     @GetMapping("/{id}")
     public SessionResponse get(@PathVariable UUID id) {
-        return SessionResponse.from(sessionService.get(id));
+        return SessionResponse.from(sessionService.get(Caller.current(), id));
+    }
+
+    @GetMapping
+    public SessionListResponse list(
+            @RequestParam(required = false) SessionStatus status,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return SessionListResponse.from(sessionService.list(Caller.current(), status, page, size));
     }
 
     /** Answers once the exec has ended. An exec sent while another runs waits for its turn first. */
     @PostMapping("/{id}/exec")
     public ExecResult exec(@PathVariable UUID id, @Valid @RequestBody SessionExecRequest request) {
-        return sessionService.exec(id, request);
+        return sessionService.exec(Caller.current(), id, request);
     }
 
     /** 204, also for a session that has already ended. */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable UUID id) {
-        sessionService.delete(id);
+        sessionService.delete(Caller.current(), id);
         return ResponseEntity.noContent().build();
     }
 
     /** At most 1,000 entries. */
     @GetMapping("/{id}/files")
     public WorkspaceListing listFiles(@PathVariable UUID id) {
-        return sessionService.listFiles(id);
+        return sessionService.listFiles(Caller.current(), id);
     }
 
     /** As an attachment, with a content type from its name. */
     @GetMapping("/{id}/files/{*path}")
     public void download(@PathVariable UUID id, @PathVariable String path, HttpServletResponse response) {
         String file = WorkspacePaths.normalize(relative(path));
-        sessionService.download(id, file, (size, content) -> {
+        sessionService.download(Caller.current(), id, file, (size, content) -> {
             send(id, file, size, content, response);
             return null;
         });
@@ -103,7 +116,7 @@ public class SessionController {
     public ResponseEntity<WorkspaceFile> upload(
             @PathVariable UUID id, @PathVariable String path, HttpServletRequest request) throws IOException {
         WorkspaceFile file = sessionService.upload(
-                id, relative(path), request.getContentLengthLong(), request.getInputStream());
+                Caller.current(), id, relative(path), request.getContentLengthLong(), request.getInputStream());
         return ResponseEntity.status(HttpStatus.CREATED).body(file);
     }
 

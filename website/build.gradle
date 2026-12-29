@@ -1,0 +1,84 @@
+// The website's pages, written in React. Building them takes Node.js, and Gradle gets one of its own
+// for that, so nobody has to install it. The finished pages go into this module's jar, and the API
+// serves them from there.
+
+configurations {
+    node
+}
+
+dependencies {
+    node "org.nodejs:node:${libs.versions.node.get()}:${nodePlatform()}@tar.xz"
+}
+
+/** As in the names of the downloads on nodejs.org. */
+static String nodePlatform() {
+    String system = System.getProperty('os.name').startsWith('Mac') ? 'darwin' : 'linux'
+    String processor = System.getProperty('os.arch') == 'aarch64' ? 'arm64' : 'x64'
+    return "$system-$processor"
+}
+
+File nodeFolder = layout.buildDirectory.dir('node').get().asFile
+
+tasks.register('unpackNode', Exec) {
+    FileCollection archive = configurations.node
+    inputs.files archive
+    outputs.file "$nodeFolder/bin/node"
+    doFirst {
+        nodeFolder.deleteDir()
+        nodeFolder.mkdirs()
+    }
+    // Gradle itself cannot read .xz. Only looked up when it runs, so other builds download nothing.
+    executable 'tar'
+    argumentProviders.add({
+        ['-xf', archive.singleFile.path, '-C', nodeFolder.path, '--strip-components=1']
+    } as CommandLineArgumentProvider)
+}
+
+/** Has the task run npm, with the Node.js from above, and nothing outside of this folder. */
+Closure npm = { Exec task, String... arguments ->
+    task.dependsOn 'unpackNode'
+    task.commandLine(["$nodeFolder/bin/npm", *arguments])
+    // npm and the programs that it starts look for node here.
+    task.environment 'PATH', "$nodeFolder/bin:${System.getenv('PATH')}"
+    task.environment 'npm_config_cache', layout.buildDirectory.dir('npm-cache').get().asFile
+    // So that -q hides it. The first build may be the one of create-key, which should print only the key.
+    task.logging.captureStandardOutput LogLevel.LIFECYCLE
+}
+
+tasks.register('installPackages', Exec) {
+    npm(it, 'ci')
+    inputs.files 'package.json', 'package-lock.json', '.npmrc'
+    outputs.file 'node_modules/.package-lock.json'
+}
+
+tasks.register('buildPages', Exec) {
+    dependsOn 'installPackages'
+    npm(it, 'run', 'build')
+    inputs.files 'src', 'public', 'index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'
+    outputs.dir layout.buildDirectory.dir('pages')
+}
+
+tasks.register('testPages', Exec) {
+    dependsOn 'installPackages'
+    npm(it, 'test')
+    // The tests also read some of the Java code, to compare it with the pages.
+    inputs.files 'src', 'package.json', 'package-lock.json', '../common/src/main/java', '../api-service/src/main/java'
+    // It leaves no files behind, so Gradle goes by the ones above.
+    outputs.upToDateWhen { true }
+}
+
+tasks.named('processResources') {
+    from(tasks.named('buildPages')) {
+        into 'static'
+    }
+}
+
+tasks.named('test') {
+    dependsOn 'testPages'
+}
+
+// For working on the pages: http://localhost:5173 shows each change at once. The API has to run too.
+tasks.register('dev', Exec) {
+    dependsOn 'installPackages'
+    npm(it, 'run', 'dev')
+}

@@ -12,6 +12,8 @@ import java.util.UUID;
  * endedAt and endReason are null until the session has ended. expiresAt is when it ends at the
  * latest. size is null for a session from before sizes. allowedHosts is empty unless the network is
  * ALLOWLIST.
+ *
+ * @param createdBy the name of the key it was started with. Null for a session from before there were keys.
  */
 public record SessionResponse(
         UUID id,
@@ -21,6 +23,7 @@ public record SessionResponse(
         List<String> allowedHosts,
         String size,
         Limits limits,
+        String createdBy,
         Instant createdAt,
         Instant expiresAt,
         Instant lastUsedAt,
@@ -47,6 +50,7 @@ public record SessionResponse(
                         session.getProcesses(),
                         session.getIdleTimeoutSec(),
                         session.getMaxLifetimeSec()),
+                session.getCreatedBy(),
                 session.getCreatedAt(),
                 session.expiresAt(),
                 session.getLastUsedAt(),

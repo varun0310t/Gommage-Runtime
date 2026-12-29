@@ -1,5 +1,6 @@
 package io.gommage.api;
 
+import io.gommage.api.auth.KeyCommands;
 import io.gommage.jobstore.JobStoreConfiguration;
 import java.util.UUID;
 import org.springframework.boot.SpringApplication;
@@ -17,6 +18,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class ApiApplication {
 
     public static void main(String[] args) {
+        if (KeyCommands.isCommand(args)) {
+            System.exit(KeyCommands.run(args));
+        }
         SpringApplication.run(ApiApplication.class, args);
     }
 

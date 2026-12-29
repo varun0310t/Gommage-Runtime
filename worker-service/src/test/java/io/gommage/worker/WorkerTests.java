@@ -54,6 +54,9 @@ class WorkerTests {
     private static final Path JOBS_DIR = Path.of("build", "test-jobs").toAbsolutePath();
 
     @Autowired
+    private TestAccount account;
+
+    @Autowired
     private JobRepository jobs;
 
     @Autowired
@@ -129,7 +132,7 @@ class WorkerTests {
 
     @Test
     void theCodeCanReadTheStdinOfTheJob() {
-        UUID id = submit(new Job("python", "print(input().upper())", "hello", 500, 256, 10));
+        UUID id = submit(job("python", "print(input().upper())", "hello", 500, 256, 10));
 
         assertThat(awaitFinal(id).getStdout()).isEqualTo("HELLO\n");
     }
@@ -148,7 +151,7 @@ class WorkerTests {
 
     @Test
     void codeThatRunsPastItsTimeLimitTimesOut() {
-        UUID id = submit(new Job("python", "print('started')\nwhile True: pass", null, 500, 256, 1));
+        UUID id = submit(job("python", "print('started')\nwhile True: pass", null, 500, 256, 1));
 
         Job job = awaitFinal(id);
 
@@ -159,7 +162,7 @@ class WorkerTests {
 
     @Test
     void codeThatUsesTooMuchMemoryFailsAsOomKilled() {
-        UUID id = submit(new Job("python", "x = b'x' * (200 * 1024 * 1024)", null, 500, 32, 10));
+        UUID id = submit(job("python", "x = b'x' * (200 * 1024 * 1024)", null, 500, 32, 10));
 
         Job job = awaitFinal(id);
 
@@ -179,7 +182,7 @@ class WorkerTests {
 
     @Test
     void aBrokenSandboxFailsTheJobWithoutStoringDetails() {
-        UUID id = submit(new Job("broken", "anything", null, 500, 256, 10));
+        UUID id = submit(job("broken", "anything", null, 500, 256, 10));
 
         Job job = awaitFinal(id);
 
@@ -230,7 +233,7 @@ class WorkerTests {
 
     @Test
     void aJobThatCouldNotBeRunStillGetsAnEnd() {
-        UUID id = submit(new Job("broken", "anything", null, 500, 256, 10));
+        UUID id = submit(job("broken", "anything", null, 500, 256, 10));
 
         awaitFinal(id);
 
@@ -284,7 +287,7 @@ class WorkerTests {
 
     @Test
     void aCancelSignalStopsTheContainerOfARunningJob() {
-        UUID id = submit(new Job("python", "import time\ntime.sleep(50)", null, 500, 256, 60));
+        UUID id = submit(job("python", "import time\ntime.sleep(50)", null, 500, 256, 60));
         await().atMost(PATIENCE).until(() -> statusOf(id) == JobStatus.RUNNING);
         await().atMost(PATIENCE).until(() -> containersOf(id) == 1);
 
@@ -373,8 +376,13 @@ class WorkerTests {
     // ---- helpers ----------------------------------------------------------------------------
 
     /** Not saved yet. */
-    private static Job python(String code) {
-        return new Job("python", code, null, 500, 256, 10);
+    private Job python(String code) {
+        return job("python", code, null, 500, 256, 10);
+    }
+
+    /** Not saved yet. */
+    private Job job(String language, String code, String stdin, int cpuMillicores, int memoryMb, int timeoutSec) {
+        return new Job(account.id(), "test", language, code, stdin, cpuMillicores, memoryMb, timeoutSec);
     }
 
     /** As the API does. */

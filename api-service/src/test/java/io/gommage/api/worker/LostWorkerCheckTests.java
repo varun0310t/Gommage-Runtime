@@ -2,7 +2,10 @@ package io.gommage.api.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.common.messaging.JobOutputMessage;
@@ -44,6 +47,10 @@ import tools.jackson.databind.json.JsonMapper;
 class LostWorkerCheckTests {
 
     private static final String URL = "http://localhost:8081";
+    private static final String KEY = "any-key";
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private LostWorkerCheck check;
@@ -74,7 +81,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfAWorkerThatFellSilentFailsAsWorkerLost() {
-        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
+        workers.register("silent", URL, KEY, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID id = runningJob("silent", aMinuteAgo);
 
         check.run();
@@ -102,7 +109,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aRunningJobOfALiveWorkerIsLeftAlone() {
-        workers.register("live", URL, 4, 10_000, NetworkLevel.OFF, Instant.now());
+        workers.register("live", URL, KEY, 4, 10_000, NetworkLevel.OFF, Instant.now());
         UUID id = runningJob("live", aMinuteAgo);
 
         check.run();
@@ -124,7 +131,7 @@ class LostWorkerCheckTests {
 
     @Test
     void queuedAndEndedJobsAreLeftAlone() {
-        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
+        workers.register("silent", URL, KEY, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID queued = jobs.save(python()).getId();
         UUID succeeded = runningJob("silent", aMinuteAgo);
         assertThat(jobs.finish(succeeded, "silent", JobStatus.SUCCEEDED, null, 0, "hello\n", "", false, 12L, aMinuteAgo))
@@ -142,7 +149,7 @@ class LostWorkerCheckTests {
 
     @Test
     void aResultThatComesAfterTheCheckIsDropped() {
-        workers.register("slow", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
+        workers.register("slow", URL, KEY, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
         UUID id = runningJob("slow", aMinuteAgo);
 
         check.run();
@@ -155,9 +162,10 @@ class LostWorkerCheckTests {
 
     @Test
     void theSessionsOfASilentWorkerEndInTheSameRun() {
-        workers.register("silent", URL, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
-        UUID session = sessions.save(
-                        new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, "silent"))
+        workers.register("silent", URL, KEY, 4, 10_000, NetworkLevel.OFF, aMinuteAgo);
+        Caller owner = testKey.caller();
+        UUID session = sessions.save(new Session(owner.accountId(), owner.keyName(), FilesKeys.newKey(), "python",
+                        NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, "silent"))
                 .getId();
         UUID job = runningJob("silent", aMinuteAgo);
 
@@ -171,8 +179,9 @@ class LostWorkerCheckTests {
 
     // ---- helpers ----------------------------------------------------------------------------
 
-    private static Job python() {
-        return new Job("python", "print('hello')", null, 500, 256, 10);
+    private Job python() {
+        Caller owner = testKey.caller();
+        return new Job(owner.accountId(), owner.keyName(), "python", "print('hello')", null, 500, 256, 10);
     }
 
     /** As a worker leaves it while it runs the job. */

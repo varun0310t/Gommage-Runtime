@@ -1,10 +1,6 @@
 package io.gommage.jobstore;
 
-public interface WorkerLoad {
-
-    String getId();
-
-    String getBaseUrl();
+public interface WorkerLoad extends WorkerAccess {
 
     /** Including the ones still STARTING. */
     long getLiveSessions();

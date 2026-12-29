@@ -26,6 +26,16 @@ public class Session {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Column(nullable = false)
+    private UUID accountId;
+
+    /** The name of the key that started it. Null for sessions from before there were keys. */
+    private String createdBy;
+
+    /** Opens this session's files and nothing else. */
+    @Column(nullable = false)
+    private String filesKey;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private SessionStatus status;
@@ -90,6 +100,9 @@ public class Session {
     }
 
     public Session(
+            UUID accountId,
+            String createdBy,
+            String filesKey,
             String environment,
             NetworkLevel network,
             List<String> allowedHosts,
@@ -101,6 +114,9 @@ public class Session {
             int idleTimeoutSec,
             int maxLifetimeSec,
             String workerId) {
+        this.accountId = accountId;
+        this.createdBy = createdBy;
+        this.filesKey = filesKey;
         this.status = SessionStatus.STARTING;
         this.environment = environment;
         this.network = network;
@@ -122,6 +138,18 @@ public class Session {
 
     public UUID getId() {
         return id;
+    }
+
+    public UUID getAccountId() {
+        return accountId;
+    }
+
+    public String getCreatedBy() {
+        return createdBy;
+    }
+
+    public String getFilesKey() {
+        return filesKey;
     }
 
     public SessionStatus getStatus() {

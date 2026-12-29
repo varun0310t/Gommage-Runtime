@@ -229,7 +229,7 @@ class JobApiTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"?status=BOGUS", "?page=-1", "?size=0", "?size=101"})
+    @ValueSource(strings = {"?status=BOGUS", "?page=-1", "?page=2147483647", "?size=0", "?size=101"})
     void listRejectsInvalidParameters(String query) {
         assertThat(mvc.get().uri(JOBS + query)).hasStatus(HttpStatus.BAD_REQUEST);
     }

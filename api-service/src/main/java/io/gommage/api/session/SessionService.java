@@ -1,5 +1,7 @@
 package io.gommage.api.session;
 
+import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.api.worker.WorkersProperties;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.ExecResult;
@@ -15,6 +17,7 @@ import io.gommage.common.session.WorkspacePaths;
 import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.Worker;
+import io.gommage.jobstore.WorkerAccess;
 import io.gommage.jobstore.WorkerLoad;
 import io.gommage.jobstore.WorkerRepository;
 import java.io.InputStream;
@@ -27,6 +30,10 @@ import java.util.TreeSet;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,7 +76,7 @@ public class SessionService {
      * worker with room for one; the worker then refuses the second, which ends as START_FAILED and
      * gets 503.
      */
-    public Session create(CreateSessionRequest request) {
+    public Session create(Caller caller, CreateSessionRequest request) {
         String environment = request.environment();
         SessionProperties.Environment settings = properties.environments().get(environment);
         if (settings == null) {
@@ -99,6 +106,9 @@ public class SessionService {
                 .findFirst()
                 .orElseThrow(() -> noWorkerFor(environment, network, sizeName, neededMemoryMb, seenSince));
         UUID id = sessions.save(new Session(
+                        caller.accountId(),
+                        caller.keyName(),
+                        FilesKeys.newKey(),
                         environment,
                         network,
                         allowedHosts,
@@ -115,7 +125,7 @@ public class SessionService {
         String containerId;
         try {
             StartSessionResponse started = workerClient.start(
-                    worker.getBaseUrl(),
+                    worker,
                     new StartSessionRequest(
                             id,
                             environment,
@@ -135,16 +145,16 @@ public class SessionService {
             sessions.end(id, SessionEndReason.START_FAILED, Instant.now());
             log.warn("Worker {} could not start session {}", worker.getId(), id, e);
             // In case the container started after all, such as when the answer came too late.
-            deleteQuietly(worker.getId(), worker.getBaseUrl(), id);
+            deleteQuietly(worker, id);
             throw new NoWorkerAvailableException("The session could not be started. Try again shortly.", e);
         }
 
         if (sessions.activate(id, containerId, Instant.now()) == 0) {
             // Ended while its container started, such as by the lost-worker check.
-            deleteQuietly(worker.getId(), worker.getBaseUrl(), id);
-            throw new SessionEndedException(id, get(id).getEndReason());
+            deleteQuietly(worker, id);
+            throw new SessionEndedException(id, get(caller, id).getEndReason());
         }
-        return get(id);
+        return get(caller, id);
     }
 
     /** Full workers mean waiting. No live worker that gives the network at all means one must be set up. */
@@ -166,14 +176,32 @@ public class SessionService {
         return SessionEnvironment.of(properties);
     }
 
+    /** @throws SessionNotFoundException also for another account's session, which nobody else may know about */
     @Transactional(readOnly = true)
-    public Session get(UUID id) {
-        return sessions.findById(id).orElseThrow(() -> new SessionNotFoundException(id));
+    public Session get(Caller caller, UUID id) {
+        return sessions.findByIdAndAccountId(id, caller.accountId())
+                .orElseThrow(() -> new SessionNotFoundException(id));
+    }
+
+    /** The account's, newest first. A null status means every status. */
+    @Transactional(readOnly = true)
+    public Page<Session> list(Caller caller, SessionStatus status, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
+        return status == null
+                ? sessions.findByAccountId(caller.accountId(), pageable)
+                : sessions.findByAccountIdAndStatus(caller.accountId(), status, pageable);
+    }
+
+    /** The account's: first those that have not ended, then the others, the last to end first. */
+    @Transactional(readOnly = true)
+    public Page<Session> listRunningFirst(Caller caller, int page, int size) {
+        Sort runningFirst = Sort.by(Sort.Order.desc("endedAt").nullsFirst(), Sort.Order.desc("createdAt"));
+        return sessions.findByAccountId(caller.accountId(), PageRequest.of(page, size, runningFirst));
     }
 
     /** A session whose worker is gone ends here, as WORKER_LOST. */
-    public ExecResult exec(UUID id, SessionExecRequest request) {
-        Session session = get(id);
+    public ExecResult exec(Caller caller, UUID id, SessionExecRequest request) {
+        Session session = get(caller, id);
         checkActive(session);
         SessionProperties.Environment environment = properties.environments().get(session.getEnvironment());
         Set<String> languages = environment == null ? Set.of() : environment.languages();
@@ -190,40 +218,40 @@ public class SessionService {
         Worker worker = liveWorkerOf(session);
         try {
             return workerClient.exec(
-                    worker.getBaseUrl(), id, new ExecRequest(request.language(), request.code(), request.stdin(), timeoutSec));
+                    worker, id, new ExecRequest(request.language(), request.code(), request.stdin(), timeoutSec));
         } catch (WorkerCallException e) {
             throw execFailed(id, worker, e);
         }
     }
 
     /** If the worker cannot be told, its own check removes the container once it sees the row has ended. */
-    public void delete(UUID id) {
-        Session session = get(id);
+    public void delete(Caller caller, UUID id) {
+        Session session = get(caller, id);
         if (!session.getStatus().isFinal()) {
             sessions.end(id, SessionEndReason.CLOSED, Instant.now());
         }
         workers.findById(session.getWorkerId())
-                .ifPresent(worker -> deleteQuietly(worker.getId(), worker.getBaseUrl(), id));
+                .ifPresent(worker -> deleteQuietly(worker, id));
     }
 
     // ---- files ------------------------------------------------------------------------------
 
     /** Refuses a session that is not ACTIVE, or whose worker is gone, as {@link #exec} does. */
-    public WorkspaceListing listFiles(UUID id) {
-        Worker worker = workerOfActive(id);
+    public WorkspaceListing listFiles(Caller caller, UUID id) {
+        Worker worker = workerOfActive(caller, id);
         try {
-            return workerClient.listFiles(worker.getBaseUrl(), id);
+            return workerClient.listFiles(worker, id);
         } catch (WorkerCallException e) {
             throw fileCallFailed(id, worker, e);
         }
     }
 
     /** Everything that can be refused is refused before the receiver runs, before any byte of the file. */
-    public <T> T download(UUID id, String path, FileReceiver<T> receiver) {
+    public <T> T download(Caller caller, UUID id, String path, FileReceiver<T> receiver) {
         String file = WorkspacePaths.normalize(path);
-        Worker worker = workerOfActive(id);
+        Worker worker = workerOfActive(caller, id);
         try {
-            return workerClient.download(worker.getBaseUrl(), id, file, receiver);
+            return workerClient.download(worker, id, file, receiver);
         } catch (WorkerCallException e) {
             throw fileCallFailed(id, worker, e);
         }
@@ -233,15 +261,15 @@ public class SessionService {
      * @param size -1 if not known
      * @throws InvalidWorkspacePathException also when a folder is in the way
      */
-    public WorkspaceFile upload(UUID id, String path, long size, InputStream content) {
+    public WorkspaceFile upload(Caller caller, UUID id, String path, long size, InputStream content) {
         String file = WorkspacePaths.normalize(path);
         if (size > maxFileBytes) {
             throw tooLarge();
         }
-        Worker worker = workerOfActive(id);
+        Worker worker = workerOfActive(caller, id);
         CappedInputStream capped = new CappedInputStream(content, maxFileBytes);
         try {
-            return workerClient.upload(worker.getBaseUrl(), id, file, size, capped);
+            return workerClient.upload(worker, id, file, size, capped);
         } catch (WorkerCallException e) {
             if (capped.overflowed()) {
                 throw tooLarge();
@@ -281,8 +309,8 @@ public class SessionService {
         }
     }
 
-    private Worker workerOfActive(UUID id) {
-        Session session = get(id);
+    private Worker workerOfActive(Caller caller, UUID id) {
+        Session session = get(caller, id);
         checkActive(session);
         return liveWorkerOf(session);
     }
@@ -323,14 +351,14 @@ public class SessionService {
     /** Ends the session as WORKER_LOST, unless it has already ended. Returns the 409 to answer with. */
     private SessionEndedException lost(UUID id) {
         sessions.end(id, SessionEndReason.WORKER_LOST, Instant.now());
-        return new SessionEndedException(id, get(id).getEndReason());
+        return new SessionEndedException(id, sessions.findById(id).orElseThrow().getEndReason());
     }
 
-    private void deleteQuietly(String workerId, String workerUrl, UUID id) {
+    private void deleteQuietly(WorkerAccess worker, UUID id) {
         try {
-            workerClient.delete(workerUrl, id);
+            workerClient.delete(worker, id);
         } catch (WorkerCallException e) {
-            log.warn("Could not tell worker {} to remove session {}. Its own check will.", workerId, id, e);
+            log.warn("Could not tell worker {} to remove session {}. Its own check will.", worker.getId(), id, e);
         }
     }
 

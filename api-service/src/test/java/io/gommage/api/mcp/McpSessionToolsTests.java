@@ -11,11 +11,15 @@ import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.FakeWorker;
 import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
 import io.gommage.common.session.SessionStatus;
+import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import io.gommage.jobstore.WorkerRepository;
 import io.modelcontextprotocol.client.McpClient;
@@ -43,6 +47,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -81,6 +87,9 @@ class McpSessionToolsTests {
     private int port;
 
     @Autowired
+    private TestKey testKey;
+
+    @Autowired
     private SessionRepository sessions;
 
     @Autowired
@@ -99,6 +108,7 @@ class McpSessionToolsTests {
         workers.deleteAll();
         HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
                 .endpoint("/mcp")
+                .requestBuilder(HttpRequest.newBuilder().header("Authorization", testKey.bearer()))
                 .build();
         client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
         client.initialize();
@@ -142,12 +152,17 @@ class McpSessionToolsTests {
         assertThat(list.inputSchema().get("required")).asInstanceOf(LIST).containsExactly("sessionId");
         Tool get = tools.get("get_file");
         assertThat(get.inputSchema().get("required")).asInstanceOf(LIST).containsExactlyInAnyOrder("sessionId", "path");
-        assertThat(List.of(list, get)).allSatisfy(tool -> {
+        Tool listSessions = tools.get("list_sessions");
+        assertThat(listSessions.inputSchema().getOrDefault("required", List.of())).asInstanceOf(LIST).isEmpty();
+        // So the model knows which there are.
+        assertThat(JsonPath.<List<String>>read(listSessions.inputSchema(), "$.properties.status.enum"))
+                .containsExactly("STARTING", "ACTIVE", "ENDED");
+        assertThat(List.of(list, get, listSessions)).allSatisfy(tool -> {
             assertThat(tool.annotations().readOnlyHint()).isTrue();
             assertThat(tool.annotations().idempotentHint()).isTrue();
         });
 
-        assertThat(List.of(start, run, end, list, get))
+        assertThat(List.of(start, run, end, list, get, listSessions))
                 .allSatisfy(tool -> assertThat(tool.annotations().openWorldHint()).isFalse());
     }
 
@@ -208,6 +223,7 @@ class McpSessionToolsTests {
         String id = (String) session.get("sessionId");
         // On the host and port the agent called.
         assertThat(session).containsEntry("filesUrl", "http://localhost:" + port + "/api/v1/sessions/" + id + "/files");
+        assertThat((String) session.get("filesKey")).startsWith("gmf_");
 
         CallToolResult ran = call("run_in_session", Map.of("sessionId", id, "language", "shell", "code", "ls"));
         assertThat(ran.isError()).isFalse();
@@ -220,7 +236,8 @@ class McpSessionToolsTests {
         CallToolResult ended = call("end_session", Map.of("sessionId", id));
         assertThat(ended.isError()).isFalse();
         assertThat(answer(ended))
-                .containsOnly(entry("sessionId", id), entry("status", "ENDED"), entry("endReason", "CLOSED"));
+                .containsOnlyKeys("sessionId", "status", "createdBy", "createdAt", "endedAt", "endReason")
+                .contains(entry("sessionId", id), entry("status", "ENDED"), entry("endReason", "CLOSED"));
         assertThat(sessions.findById(UUID.fromString(id)).orElseThrow().getEndReason())
                 .isEqualTo(SessionEndReason.CLOSED);
 
@@ -236,6 +253,53 @@ class McpSessionToolsTests {
 
         // Ending it again is no error, and the answer stays the same.
         assertThat(text(call("end_session", Map.of("sessionId", id)))).isEqualTo(text(ended));
+    }
+
+    @Test
+    void listSessionsAnswersAsStartSessionDid() {
+        worker(WORKER, 8);
+        Map<String, Object> older = answer(call("start_session", Map.of()));
+        Map<String, Object> newer = answer(call("start_session", Map.of("size", "medium")));
+
+        Map<String, Object> list = answer(call("list_sessions", Map.of()));
+
+        assertThat(list)
+                .containsEntry("sessions", List.of(newer, older))
+                .containsEntry("page", 0)
+                .containsEntry("totalPages", 1)
+                .containsEntry("totalSessions", 2);
+        assertThat(newer).containsEntry("createdBy", TestKey.NAME).containsKey("createdAt");
+    }
+
+    /** Nothing can be run in the others, and after a day there would be many of them. */
+    @Test
+    void listSessionsShowsOnlyActiveOnesUnlessAskedForOthers() {
+        worker(WORKER, 8);
+        Map<String, Object> active = answer(call("start_session", Map.of()));
+        Map<String, Object> ended = answer(call("end_session", Map.of("sessionId", startedSession())));
+
+        assertThat(answer(call("list_sessions", Map.of()))).containsEntry("sessions", List.of(active));
+        assertThat(answer(call("list_sessions", Map.of("status", "ENDED")))).containsEntry("sessions", List.of(ended));
+        assertThat(answer(call("list_sessions", Map.of("status", "STARTING")))).containsEntry("sessions", List.of());
+    }
+
+    @Test
+    void listSessionsGoesOnToTheNextPage() {
+        Caller owner = testKey.caller();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i <= ToolResults.PAGE_SIZE; i++) {
+            Session session = sessions.save(new Session(owner.accountId(), owner.keyName(), FilesKeys.newKey(), "python",
+                    NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, WORKER));
+            ids.addFirst(session.getId().toString());
+        }
+
+        String first = text(call("list_sessions", Map.of("status", "STARTING")));
+        String second = text(call("list_sessions", Map.of("status", "STARTING", "page", 1)));
+
+        assertThat(JsonPath.<Integer>read(first, "$.totalPages")).isEqualTo(2);
+        assertThat(JsonPath.<List<String>>read(first, "$.sessions[*].sessionId"))
+                .isEqualTo(ids.subList(0, ToolResults.PAGE_SIZE));
+        assertThat(JsonPath.<List<String>>read(second, "$.sessions[*].sessionId")).containsExactly(ids.getLast());
     }
 
     @Test
@@ -358,13 +422,15 @@ class McpSessionToolsTests {
         fake.files.put(path, content);
         String name = path.substring(path.lastIndexOf('/') + 1);
         String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/" + path;
+        String filesKey = sessions.findById(UUID.fromString(id)).orElseThrow().getFilesKey();
 
         CallToolResult result = call("get_file", Map.of("sessionId", id, "path", path));
 
         assertThat(result.isError()).isFalse();
         assertThat(result.content()).hasSize(2);
         assertThat(((TextContent) result.content().get(0)).text()).isEqualTo(path + " is " + content.length
-                + " bytes of " + type + ", which get_file does not show. Download it with: curl -o '" + name + "' '" + url + "'");
+                + " bytes of " + type + ", which get_file does not show. Download it with: "
+                + "curl -H 'Authorization: Bearer " + filesKey + "' -o '" + name + "' '" + url + "'");
         assertThat(result.content().get(1)).isInstanceOfSatisfying(ResourceLink.class, link -> {
             assertThat(link.uri()).isEqualTo(url);
             assertThat(link.name()).isEqualTo(name);
@@ -392,11 +458,16 @@ class McpSessionToolsTests {
         CallToolResult result = call("get_file", Map.of("sessionId", id, "path", "out/it's a;b.bin"));
 
         String url = "http://localhost:" + port + "/api/v1/sessions/" + id + "/files/out/it%27s%20a%3Bb.bin";
-        assertThat(((TextContent) result.content().get(0)).text())
-                .endsWith("curl -o 'it'\\''s a;b.bin' '" + url + "'");
+        Matcher command = Pattern.compile("curl -H 'Authorization: (Bearer gmf_\\w+)' -o (.+) (.+)$")
+                .matcher(((TextContent) result.content().get(0)).text());
+        assertThat(command.find()).isTrue();
+        assertThat(command.group(2)).isEqualTo("'it'\\''s a;b.bin'");
+        assertThat(command.group(3)).isEqualTo("'" + url + "'");
         assertThat(((ResourceLink) result.content().get(1)).uri()).isEqualTo(url);
         try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<byte[]> download = http.send(HttpRequest.newBuilder(URI.create(url)).build(), BodyHandlers.ofByteArray());
+            HttpRequest request =
+                    HttpRequest.newBuilder(URI.create(url)).header("Authorization", command.group(1)).build();
+            HttpResponse<byte[]> download = http.send(request, BodyHandlers.ofByteArray());
             assertThat(download.statusCode()).isEqualTo(200);
             assertThat(download.body()).isEqualTo(content);
         }
@@ -507,7 +578,7 @@ class McpSessionToolsTests {
     private FakeWorker worker(String id, int maxSessions, NetworkLevel maxNetwork) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, 10_000, maxNetwork, Instant.now());
+        workers.register(id, fake.url(), FakeWorker.KEY, maxSessions, 10_000, maxNetwork, Instant.now());
         return fake;
     }
 

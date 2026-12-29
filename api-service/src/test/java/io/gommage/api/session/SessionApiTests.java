@@ -9,7 +9,10 @@ import com.jayway.jsonpath.JsonPath;
 import io.gommage.api.FakeWorker;
 import io.gommage.api.FakeWorker.Answer;
 import io.gommage.api.FakeWorker.Received;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
+import io.gommage.api.auth.FilesKeys;
 import io.gommage.common.session.ExecRequest;
 import io.gommage.common.session.NetworkLevel;
 import io.gommage.common.session.SessionEndReason;
@@ -72,6 +75,9 @@ class SessionApiTests {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private TestKey testKey;
 
     @Autowired
     private SessionRepository sessions;
@@ -397,6 +403,19 @@ class SessionApiTests {
         assertThat(sessions.findById(id).orElseThrow().getEndReason()).isEqualTo(SessionEndReason.WORKER_LOST);
     }
 
+    /** A worker that starts again has a new key, and opens its port a moment before its row says so. */
+    @Test
+    void aWorkerThatRefusesItsOldKeyIsAskedWithTheNewOneNextTime() {
+        FakeWorker fake = worker("w1", 8);
+        UUID id = createdSession();
+        workers.register("w1", fake.url(), "its-old-key", 8, 100_000, NetworkLevel.OFF, Instant.now());
+
+        assertThat(exec(id, SHELL)).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+
+        workers.register("w1", fake.url(), FakeWorker.KEY, 8, 100_000, NetworkLevel.OFF, Instant.now());
+        assertThat(exec(id, SHELL)).hasStatusOk();
+    }
+
     @Test
     void aWorkerThatCannotBeReachedGives503AndLeavesTheSessionAsItWas() {
         FakeWorker fake = worker("w1", 8);
@@ -475,6 +494,50 @@ class SessionApiTests {
         await().atMost(Duration.ofSeconds(5))
                 .until(() -> sessions.findById(second).orElseThrow().getStatus() == SessionStatus.ENDED);
         assertThat(sessions.findById(second).orElseThrow().getEndReason()).isEqualTo(SessionEndReason.WORKER_LOST);
+    }
+
+    @Test
+    void listReturnsSessionsNewestFirstInPages() {
+        worker("w1", 8);
+        UUID first = createdSession();
+        UUID second = createdSession();
+        UUID third = createdSession();
+
+        MvcTestResult pageOne = mvc.get().uri(SESSIONS + "?size=2").exchange();
+        assertThat(pageOne).hasStatusOk();
+        assertThat(pageOne).bodyJson().extractingPath("$.sessions[*].id").asArray()
+                .containsExactly(third.toString(), second.toString());
+        assertThat(pageOne).bodyJson().extractingPath("$.totalSessions").isEqualTo(3);
+        assertThat(pageOne).bodyJson().extractingPath("$.totalPages").isEqualTo(2);
+        // Each one whole.
+        assertThat(json.readTree(bodyOf(pageOne)).at("/sessions/0")).isEqualTo(json.readTree(bodyOf(get(third))));
+
+        assertThat(mvc.get().uri(SESSIONS + "?size=2&page=1"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(first.toString());
+    }
+
+    @Test
+    void listFiltersByStatus() {
+        worker("w1", 8);
+        String active = createdSession().toString();
+        String ended = createdSession().toString();
+        delete(UUID.fromString(ended));
+
+        assertThat(mvc.get().uri(SESSIONS + "?status=ACTIVE"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(active);
+        assertThat(mvc.get().uri(SESSIONS + "?status=ENDED"))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(ended);
+        assertThat(mvc.get().uri(SESSIONS + "?status=STARTING"))
+                .bodyJson().extractingPath("$.sessions").asArray().isEmpty();
+        // An empty status means no filter, as in the job list.
+        assertThat(mvc.get().uri(SESSIONS + "?status="))
+                .bodyJson().extractingPath("$.sessions[*].id").asArray().containsExactly(ended, active);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"?status=BOGUS", "?page=-1", "?page=2147483647", "?size=0", "?size=101"})
+    void listRejectsInvalidParameters(String query) {
+        assertThat(mvc.get().uri(SESSIONS + query)).hasStatus(HttpStatus.BAD_REQUEST);
     }
 
     @Test
@@ -637,7 +700,7 @@ class SessionApiTests {
         UUID id = createdSession();
 
         assertThatThrownBy(() -> sessionService.upload(
-                        id, "big.bin", -1, new ByteArrayInputStream(new byte[1024 * 1024 + 1])))
+                        testKey.caller(), id, "big.bin", -1, new ByteArrayInputStream(new byte[1024 * 1024 + 1])))
                 .isInstanceOf(UploadTooLargeException.class);
 
         assertThat(fake.files).doesNotContainKey("big.bin");
@@ -713,14 +776,15 @@ class SessionApiTests {
             String id, int maxSessions, int sessionMemoryMb, NetworkLevel maxNetwork, Instant lastSeen) {
         FakeWorker fake = new FakeWorker();
         fakes.add(fake);
-        workers.register(id, fake.url(), maxSessions, sessionMemoryMb, maxNetwork, lastSeen);
+        workers.register(id, fake.url(), FakeWorker.KEY, maxSessions, sessionMemoryMb, maxNetwork, lastSeen);
         return fake;
     }
 
     /** As if a session were starting there, so it takes a place. */
     private void holdSessionOn(String workerId) {
-        sessions.save(
-                new Session("python", NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
+        Caller owner = testKey.caller();
+        sessions.save(new Session(owner.accountId(), owner.keyName(), FilesKeys.newKey(), "python",
+                NetworkLevel.OFF, List.of(), "small", 500, 512, 256, 64, 600, 3600, workerId));
     }
 
     private UUID createdSession() {

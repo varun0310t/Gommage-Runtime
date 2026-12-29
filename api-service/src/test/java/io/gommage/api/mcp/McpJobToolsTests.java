@@ -7,7 +7,9 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import com.jayway.jsonpath.JsonPath;
+import io.gommage.api.TestKey;
 import io.gommage.api.TestcontainersConfiguration;
+import io.gommage.api.auth.Caller;
 import io.gommage.common.job.FailureReason;
 import io.gommage.common.job.JobStatus;
 import io.gommage.jobstore.Job;
@@ -19,8 +21,10 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
+import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -65,6 +69,9 @@ class McpJobToolsTests {
     private int port;
 
     @Autowired
+    private TestKey testKey;
+
+    @Autowired
     private JobRepository jobs;
 
     private McpSyncClient client;
@@ -74,6 +81,7 @@ class McpJobToolsTests {
         jobs.deleteAll();
         HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port)
                 .endpoint("/mcp")
+                .requestBuilder(HttpRequest.newBuilder().header("Authorization", testKey.bearer()))
                 .build();
         client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
         client.initialize();
@@ -107,6 +115,15 @@ class McpJobToolsTests {
         assertThat(getJob.inputSchema().get("required")).asInstanceOf(LIST).containsExactly("jobId");
         assertThat(getJob.annotations().readOnlyHint()).isTrue();
         assertThat(getJob.annotations().openWorldHint()).isFalse();
+
+        Tool listJobs = tools.get("list_jobs");
+        assertThat(listJobs.title()).isEqualTo("List jobs");
+        assertThat(listJobs.inputSchema().getOrDefault("required", List.of())).asInstanceOf(LIST).isEmpty();
+        // So the model knows which there are.
+        assertThat(JsonPath.<List<String>>read(listJobs.inputSchema(), "$.properties.status.enum"))
+                .containsExactly("QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED");
+        assertThat(listJobs.annotations().readOnlyHint()).isTrue();
+        assertThat(listJobs.annotations().openWorldHint()).isFalse();
     }
 
     // ---- run_code ---------------------------------------------------------------------------
@@ -133,6 +150,8 @@ class McpJobToolsTests {
 
         // Stored as POST /api/v1/jobs would store it, with the limits asked for.
         Job job = jobs.findById(id).orElseThrow();
+        assertThat(job.getAccountId()).isEqualTo(testKey.caller().accountId());
+        assertThat(job.getCreatedBy()).isEqualTo(TestKey.NAME);
         assertThat(job.getLanguage()).isEqualTo("python");
         assertThat(job.getCode()).isEqualTo("print(2 + 2)");
         assertThat(job.getTimeoutSec()).isEqualTo(5);
@@ -229,6 +248,68 @@ class McpJobToolsTests {
         assertThat(text(result)).isEqualTo("jobId must be a UUID");
     }
 
+    // ---- list_jobs --------------------------------------------------------------------------
+
+    @Test
+    void listJobsShowsTheNewestFirstWithoutTheirOutput() {
+        UUID done = savedJob();
+        UUID waiting = savedJob();
+        claim(done);
+        finish(done, JobStatus.SUCCEEDED, null, 0, "a long output", "");
+
+        Map<String, Object> list = answer(call("list_jobs", Map.of()));
+
+        assertThat(list).containsEntry("page", 0).containsEntry("totalPages", 1).containsEntry("totalJobs", 2);
+        assertThat(JsonPath.<List<Map<String, Object>>>read(list, "$.jobs")).satisfiesExactly(
+                newest -> assertThat(newest)
+                        .containsEntry("jobId", waiting.toString())
+                        .containsEntry("status", "QUEUED")
+                        .containsOnlyKeys("jobId", "status", "language", "createdBy", "createdAt"),
+                oldest -> assertThat(oldest)
+                        .containsEntry("jobId", done.toString())
+                        .containsEntry("status", "SUCCEEDED")
+                        .containsEntry("createdBy", TestKey.NAME)
+                        .containsOnlyKeys("jobId", "status", "language", "createdBy", "createdAt", "finishedAt"));
+        String succeeded = text(call("list_jobs", Map.of("status", "SUCCEEDED")));
+        assertThat(JsonPath.<List<String>>read(succeeded, "$.jobs[*].jobId")).containsExactly(done.toString());
+    }
+
+    @Test
+    void listJobsGoesOnToTheNextPage() {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i <= ToolResults.PAGE_SIZE; i++) {
+            ids.addFirst(savedJob().toString());
+        }
+
+        String first = text(call("list_jobs", Map.of()));
+        String second = text(call("list_jobs", Map.of("page", 1)));
+
+        assertThat(JsonPath.<Integer>read(first, "$.totalPages")).isEqualTo(2);
+        assertThat(JsonPath.<List<String>>read(first, "$.jobs[*].jobId"))
+                .isEqualTo(ids.subList(0, ToolResults.PAGE_SIZE));
+        assertThat(JsonPath.<List<String>>read(second, "$.jobs[*].jobId")).containsExactly(ids.getLast());
+    }
+
+    @ParameterizedTest
+    @MethodSource("listsAskedForWrong")
+    void aListAskedForWrongIsAToolError(Map<String, Object> arguments, String error) {
+        for (String tool : List.of("list_jobs", "list_sessions")) {
+            CallToolResult result = call(tool, arguments);
+
+            assertThat(result.isError()).as(tool).isTrue();
+            assertThat(text(result)).as(tool).contains(error);
+        }
+    }
+
+    /** The arguments, and what the error says. */
+    static Stream<Arguments> listsAskedForWrong() {
+        return Stream.of(
+                arguments(Map.of("status", "DONE"), "status"),
+                arguments(Map.of("page", "two"), "page"),
+                arguments(Map.of("page", -1), "page must"),
+                arguments(Map.of("page", Integer.MAX_VALUE), "page must"));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------
 
     private CallToolResult call(String tool, Map<String, Object> arguments) {
@@ -243,6 +324,12 @@ class McpJobToolsTests {
 
     private static Map<String, Object> answer(CallToolResult result) {
         return JsonPath.read(text(result), "$");
+    }
+
+    /** As run_code stores it. */
+    private UUID savedJob() {
+        Caller owner = testKey.caller();
+        return jobs.save(new Job(owner.accountId(), owner.keyName(), "python", "print(1)", null, 500, 256, 10)).getId();
     }
 
     /** Waits for the job to be stored, takes it, and writes the result a worker would. */
