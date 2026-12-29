@@ -8,7 +8,7 @@ import org.springframework.data.domain.Page;
 public record SessionListResponse(
         List<SessionResponse> sessions, int page, int size, long totalSessions, int totalPages) {
 
-    static SessionListResponse from(Page<Session> sessions) {
+    public static SessionListResponse from(Page<Session> sessions) {
         return new SessionListResponse(
                 sessions.getContent().stream().map(SessionResponse::from).toList(),
                 sessions.getNumber(),

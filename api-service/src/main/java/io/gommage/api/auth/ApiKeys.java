@@ -8,6 +8,7 @@ import io.gommage.jobstore.ListedKey;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,14 +37,20 @@ public class ApiKeys {
     @Transactional
     public String create(String accountName, String keyName) {
         checkName("an account", accountName);
-        checkName("a key", keyName);
         Account account = accounts.findByName(accountName).orElseGet(() -> accounts.save(new Account(accountName)));
-        if (keys.existsByAccountIdAndName(account.getId(), keyName)) {
-            throw new ApiKeyException("Account " + accountName + " already has a key called " + keyName
+        return create(account.getId(), keyName);
+    }
+
+    /** For an account that is there already. */
+    @Transactional
+    public String create(UUID accountId, String keyName) {
+        checkName("a key", keyName);
+        if (keys.existsByAccountIdAndName(accountId, keyName)) {
+            throw new ApiKeyException("There already is a key called " + keyName
                     + ". A name is used only once, also after its key is revoked.");
         }
         String key = KeyFormat.API_KEY.newKey();
-        keys.save(new ApiKey(account.getId(), keyName, KeyFormat.hash(key)));
+        keys.save(new ApiKey(accountId, keyName, KeyFormat.hash(key)));
         return key;
     }
 
@@ -59,6 +66,21 @@ public class ApiKeys {
         if (revoked == 0) {
             throw new ApiKeyException("Account " + accountName + " has no key called " + keyName + " that still works.");
         }
+    }
+
+    /** As {@link #revoke(String, String)}. Revoking a key twice, or one of another account, does nothing. */
+    public void revoke(UUID accountId, String keyName) {
+        keys.revoke(accountId, keyName, Instant.now());
+    }
+
+    /** Whether the account has a key of that name that has not been revoked. */
+    public boolean works(UUID accountId, String keyName) {
+        return keys.existsByAccountIdAndNameAndRevokedAtIsNull(accountId, keyName);
+    }
+
+    /** Revoked ones too, the newest first. */
+    public List<ApiKey> list(UUID accountId) {
+        return keys.findByAccountIdOrderByCreatedAtDesc(accountId);
     }
 
     /** Every account's keys, revoked ones too. */

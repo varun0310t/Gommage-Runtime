@@ -81,7 +81,7 @@ class ApiKeyTests {
 
     @Test
     void everyEndpointRefusesARequestWithoutAKey() throws Exception {
-        List<Endpoint> endpoints = Endpoint.all(requestMappingHandlerMapping);
+        List<Endpoint> endpoints = Endpoint.ofTheApi(requestMappingHandlerMapping);
         assertThat(endpoints).contains(new Endpoint("POST", JOBS)).hasSizeGreaterThanOrEqualTo(14);
 
         for (Endpoint endpoint : endpoints) {

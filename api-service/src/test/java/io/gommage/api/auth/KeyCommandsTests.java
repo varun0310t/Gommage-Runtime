@@ -80,7 +80,7 @@ class KeyCommandsTests {
         assertThat(execute("create-key", account, "laptop")).isEqualTo(1);
 
         assertThat(printed()).isEmpty();
-        assertThat(err.toString(StandardCharsets.UTF_8)).contains("already has a key called laptop");
+        assertThat(err.toString(StandardCharsets.UTF_8)).contains("There already is a key called laptop");
     }
 
     @ParameterizedTest

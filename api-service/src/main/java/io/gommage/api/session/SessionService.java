@@ -192,6 +192,13 @@ public class SessionService {
                 : sessions.findByAccountIdAndStatus(caller.accountId(), status, pageable);
     }
 
+    /** The account's: first those that have not ended, then the others, the last to end first. */
+    @Transactional(readOnly = true)
+    public Page<Session> listRunningFirst(Caller caller, int page, int size) {
+        Sort runningFirst = Sort.by(Sort.Order.desc("endedAt").nullsFirst(), Sort.Order.desc("createdAt"));
+        return sessions.findByAccountId(caller.accountId(), PageRequest.of(page, size, runningFirst));
+    }
+
     /** A session whose worker is gone ends here, as WORKER_LOST. */
     public ExecResult exec(Caller caller, UUID id, SessionExecRequest request) {
         Session session = get(caller, id);

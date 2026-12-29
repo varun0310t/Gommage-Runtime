@@ -128,7 +128,7 @@ class SeparateAccountsTests {
         String session = startedSession(claudeCode);
         int askedOfTheWorker = worker.received().size();
         List<Endpoint> endpoints =
-                Endpoint.all(requestMappingHandlerMapping).stream().filter(Endpoint::takesAnId).toList();
+                Endpoint.ofTheApi(requestMappingHandlerMapping).stream().filter(Endpoint::takesAnId).toList();
         assertThat(endpoints)
                 .contains(new Endpoint("POST", JOBS + "/{id}/cancel"), new Endpoint("DELETE", SESSIONS + "/{id}"))
                 .hasSizeGreaterThanOrEqualTo(9);
@@ -249,7 +249,7 @@ class SeparateAccountsTests {
     /** The answers of every endpoint and tool that only reads and asks for no id. */
     private Map<String, String> everyList(String key) throws Exception {
         Map<String, String> answers = new HashMap<>();
-        for (Endpoint endpoint : Endpoint.all(requestMappingHandlerMapping)) {
+        for (Endpoint endpoint : Endpoint.ofTheApi(requestMappingHandlerMapping)) {
             if (endpoint.method().equals("GET") && endpoint.pattern().startsWith("/api/") && !endpoint.takesAnId()) {
                 answers.put(endpoint.pattern(), get(key, endpoint.pattern()));
             }

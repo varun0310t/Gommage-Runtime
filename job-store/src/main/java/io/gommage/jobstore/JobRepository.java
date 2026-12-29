@@ -25,9 +25,9 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     /** Empty for another account's job, as for one that does not exist. */
     Optional<Job> findByIdAndAccountId(UUID id, UUID accountId);
 
-    Page<Job> findByAccountId(UUID accountId, Pageable pageable);
+    Page<ListedJob> findByAccountId(UUID accountId, Pageable pageable);
 
-    Page<Job> findByAccountIdAndStatus(UUID accountId, JobStatus status, Pageable pageable);
+    Page<ListedJob> findByAccountIdAndStatus(UUID accountId, JobStatus status, Pageable pageable);
 
     @Query("select j.id from Job j where j.status in (QUEUED, RUNNING)")
     List<UUID> findUnfinishedIds();

@@ -19,6 +19,11 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
 
     boolean existsByAccountIdAndName(UUID accountId, String name);
 
+    boolean existsByAccountIdAndNameAndRevokedAtIsNull(UUID accountId, String name);
+
+    /** Revoked ones too, the newest first. */
+    List<ApiKey> findByAccountIdOrderByCreatedAtDesc(UUID accountId);
+
     /** @return 0 if there is no such key, or it was revoked before */
     @Modifying
     @Transactional

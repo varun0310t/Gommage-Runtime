@@ -94,7 +94,7 @@ class FilesKeyTests {
 
     @Test
     void itOpensNothingElse() throws Exception {
-        List<Endpoint> all = Endpoint.all(requestMappingHandlerMapping);
+        List<Endpoint> all = Endpoint.ofTheApi(requestMappingHandlerMapping);
         assertThat(all).containsAll(FILES).hasSizeGreaterThanOrEqualTo(15);
         int askedOfTheWorker = worker.received().size();
 

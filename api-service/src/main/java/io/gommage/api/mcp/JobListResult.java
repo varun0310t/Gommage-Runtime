@@ -1,7 +1,7 @@
 package io.gommage.api.mcp;
 
 import io.gommage.common.job.JobStatus;
-import io.gommage.jobstore.Job;
+import io.gommage.jobstore.ListedJob;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -15,7 +15,7 @@ public record JobListResult(List<JobSummary> jobs, int page, int totalPages, lon
             UUID jobId, JobStatus status, String language, String createdBy, Instant createdAt, Instant finishedAt) {
     }
 
-    static JobListResult of(Page<Job> jobs) {
+    static JobListResult of(Page<ListedJob> jobs) {
         List<JobSummary> summaries = jobs.getContent().stream()
                 .map(job -> new JobSummary(
                         job.getId(),

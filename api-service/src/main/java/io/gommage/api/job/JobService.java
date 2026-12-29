@@ -6,6 +6,7 @@ import io.gommage.api.messaging.QueueUnavailableException;
 import io.gommage.common.job.JobStatus;
 import io.gommage.jobstore.Job;
 import io.gommage.jobstore.JobRepository;
+import io.gommage.jobstore.ListedJob;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Set;
@@ -107,7 +108,7 @@ public class JobService {
 
     /** The account's, newest first. A null status means every status. */
     @Transactional(readOnly = true)
-    public Page<Job> list(Caller caller, JobStatus status, int page, int size) {
+    public Page<ListedJob> list(Caller caller, JobStatus status, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return status == null
                 ? jobs.findByAccountId(caller.accountId(), pageable)
