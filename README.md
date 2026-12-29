@@ -1,5 +1,5 @@
 # Gommage-Runtime
-Gommage-Runtime is a distributed runtime that runs untrusted code from AI agents inside isolated, resource-limited Sandboxes (which could be docker containers or VMS) and streams the output back
+Gommage-Runtime is a distributed runtime that runs untrusted code from AI agents inside isolated, resource-limited Sandboxes (which could be docker containers or VM) and streams the output back
 
 ## Running it locally
 
