@@ -1,5 +1,5 @@
 # Gommage-Runtime
-Gommage-Runtime is a distributed runtime that runs untrusted code from AI agents inside isolated, resource-limited Docker containers and streams the output back
+Gommage-Runtime is a distributed runtime that runs untrusted code from AI agents inside isolated, resource-limited Sandboxes (which could be docker containers or VMS) and streams the output back
 
 ## Running it locally
 
@@ -25,14 +25,6 @@ To run a second worker on the same machine, give it its own name and its own int
 
 The API listens on 127.0.0.1 only. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network. Keys then cross that network as plain text, so put [HTTPS](#https) in front unless you trust everyone on it.
 
-### Your own settings
-
-The variables that this page names can go into a file called `.env` in this folder, one on each line. It is the place for passwords and secrets, because git ignores it:
-
-```
-GOMMAGE_GITHUB_CLIENT_ID=...
-GOMMAGE_GITHUB_CLIENT_SECRET=...
-```
 
 - `bootRun` reads it, for the API, for a worker and for commands such as `create-key`. A change counts from the next start.
 - A variable that is set in the terminal goes before the file.
