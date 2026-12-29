@@ -3,6 +3,8 @@ spring-boot = "4.1.3"
 docker-java = "3.7.1"
 # 2.0.x is the line built on Spring Boot 4.1. Spring AI 2.1 needs Spring Boot 4.2.
 spring-ai = "2.0.3"
+# The newest with long-term support.
+node = "26.15.1"
 
 [libraries]
 # Versions of everything below come from the Spring Boot BOM.

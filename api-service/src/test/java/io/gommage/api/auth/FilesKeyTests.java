@@ -103,7 +103,7 @@ class FilesKeyTests {
                 assertRefused(endpoint.method(), endpoint.path(session));
             }
         }
-        for (String path : List.of("/mcp", "/", "/nothing-here", SESSIONS + "/" + session + "/nothing-here")) {
+        for (String path : List.of("/mcp", "/nothing-here", SESSIONS + "/" + session + "/nothing-here")) {
             assertRefused("GET", path);
             assertRefused("POST", path);
         }

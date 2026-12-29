@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 28 28">
+  <!-- An eraser for pencil and ink, worn at the corner it rubs with. -->
+  <g transform="translate(.2 15) rotate(-35)">
+    <path fill="#2f62b5" d="M2 0h22a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a5 5 0 0 1-5-5V2a2 2 0 0 1 2-2z"/>
+    <path fill="#d8432c" d="M2 0h15l-3 11H5a5 5 0 0 1-5-5V2a2 2 0 0 1 2-2z"/>
+  </g>
+</svg>

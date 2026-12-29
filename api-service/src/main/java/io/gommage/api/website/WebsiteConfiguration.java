@@ -37,8 +37,15 @@ class WebsiteConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(WebsiteConfiguration.class);
 
-    /** Every other path is the API's, so one that is forgotten here needs a key. */
-    private static final String[] PATHS = {"/website/**", "/oauth2/**", "/login/oauth2/**"};
+    /** The pages and what they are made of. They are the same for everyone, and show nothing by themselves. */
+    private static final String[] PAGES = {"/", "/sign-in", "/jobs/*", "/keys", "/assets/**", "/icon.svg"};
+
+    /** What the pages ask for, and signing in. Every other path is the API's, and needs a key. */
+    private static final String[] ANSWERS = {"/website/**", "/oauth2/**", "/login/oauth2/**"};
+
+    /** Only our own script may run, and not one that comes in with a job's output. */
+    private static final String ONLY_OUR_OWN = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            + "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
     /** The pages run in the browser and ask with scripts, so most answers are a status and no redirect. */
     @Bean
@@ -53,8 +60,10 @@ class WebsiteConfiguration {
         CookieCsrfTokenRepository csrfTokens = CookieCsrfTokenRepository.withHttpOnlyFalse();
         csrfTokens.setCookieName("gommage-csrf");
 
-        http.securityMatcher(PATHS)
+        http.securityMatchers(paths -> paths.requestMatchers(PAGES).requestMatchers(ANSWERS))
                 .authorizeHttpRequests(requests -> requests
+                        .requestMatchers(PAGES)
+                        .permitAll()
                         .requestMatchers("/website/visitor")
                         .permitAll()
                         .requestMatchers("/website/keys/**")
@@ -62,6 +71,7 @@ class WebsiteConfiguration {
                         .anyRequest()
                         .authenticated())
                 .csrf(csrf -> csrf.spa().csrfTokenRepository(csrfTokens))
+                .headers(headers -> headers.contentSecurityPolicy(policy -> policy.policyDirectives(ONLY_OUR_OWN)))
                 // Or a sign-in would lead to what was refused last, which is JSON and no page.
                 .requestCache(cache -> cache.requestCache(new NullRequestCache()))
                 .exceptionHandling(errors -> errors

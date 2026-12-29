@@ -97,7 +97,7 @@ class ApiKeyTests {
      */
     @ParameterizedTest
     @ValueSource(strings = {
-        "/mcp", "/", "/nothing-here", "/login", "/logout", "/actuator", "/.well-known/oauth-protected-resource",
+        "/mcp", "/nothing-here", "/login", "/logout", "/actuator", "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/mcp", "//api/v1/jobs", "/api//v1/jobs", "/api/v1/jobs;a=b", "/api;a=b/v1/jobs",
         "/%61pi/v1/jobs", "/mcp;a=b", "/error"
     })

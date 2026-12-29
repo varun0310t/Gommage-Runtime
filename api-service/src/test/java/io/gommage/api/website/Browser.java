@@ -44,6 +44,10 @@ final class Browser {
             assertThat(status).as(body).isBetween(200, 299);
             return JsonPath.read(body, jsonPath);
         }
+
+        String header(String name) {
+            return headers.firstValue(name).orElseThrow();
+        }
     }
 
     Answer signInWithGitHub() {

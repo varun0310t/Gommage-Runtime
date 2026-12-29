@@ -18,12 +18,14 @@ import io.gommage.jobstore.Session;
 import io.gommage.jobstore.SessionRepository;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -252,7 +254,7 @@ class WebsiteTests {
         assertThat(made.<String>read("$.name")).isEqualTo("short-lived");
         String newKey = made.read("$.key");
         // Not to be found in the browser's cache either.
-        assertThat(made.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(made.header("Cache-Control")).contains("no-store");
         assertThat(owner.get(KEYS).body()).contains("short-lived").doesNotContain("gmg_");
         assertThat(asAnAgent(newKey)).isEqualTo(200);
 
@@ -357,6 +359,47 @@ class WebsiteTests {
         }
     }
 
+    // ---- the pages ----------------------------------------------------------------------------
+
+    /** Also at the address of a job, which someone may open directly. What the page shows still takes a sign-in. */
+    @Test
+    void everyPageIsTheSameFileAndRunsNoScriptButOurs() {
+        String start = browser().get("/").body();
+        assertThat(start).contains("<div id=\"root\">");
+
+        assertThat(pages()).contains(new Endpoint("GET", "/jobs/{id}"));
+        for (Endpoint page : pages()) {
+            Answer answer = browser().get(page.path(UUID.randomUUID().toString()));
+
+            assertThat(answer.status()).as(page.toString()).isEqualTo(200);
+            assertThat(answer.body()).as(page.toString()).isEqualTo(start);
+            assertThat(answer.header("Content-Security-Policy"))
+                    .contains("default-src 'none'; script-src 'self';")
+                    .doesNotContain("unsafe");
+            // Or a browser would go on with the script of an older version.
+            assertThat(answer.header("Cache-Control")).contains("no-store");
+        }
+    }
+
+    @Test
+    void theScriptAndTheRestAreThereForEveryone() {
+        Browser browser = browser();
+        List<String> parts = Pattern.compile("(?:src|href)=\"([^\"]+)\"")
+                .matcher(browser.get("/").body())
+                .results()
+                .map(part -> part.group(1))
+                .toList();
+        assertThat(parts).hasSize(3).contains("/icon.svg");
+
+        for (String part : parts) {
+            Answer answer = browser.get(part);
+            assertThat(answer.status()).as(part).isEqualTo(200);
+            if (part.startsWith("/assets/")) {
+                assertThat(answer.header("Cache-Control")).contains("max-age=31536000", "immutable");
+            }
+        }
+    }
+
     // ---- two separate doors -------------------------------------------------------------------
 
     /** Else a page of another site, open in the same browser, could run code with someone's sign-in. */
@@ -378,9 +421,9 @@ class WebsiteTests {
 
     @Test
     void everythingButTheVisitorAsksForASignInAndAKeyInTheHeaderIsNone() {
-        List<Endpoint> website = Endpoint.ofTheWebsite(requestMappingHandlerMapping).stream()
-                .filter(endpoint -> !endpoint.pattern().equals("/website/visitor"))
-                .toList();
+        List<Endpoint> website = new ArrayList<>(Endpoint.ofTheWebsite(requestMappingHandlerMapping));
+        website.removeAll(pages());
+        assertThat(website.remove(new Endpoint("GET", "/website/visitor"))).isTrue();
         assertThat(website).contains(new Endpoint("GET", JOBS + "/{id}"), new Endpoint("POST", KEYS));
 
         for (Endpoint endpoint : website) {
@@ -434,7 +477,7 @@ class WebsiteTests {
     void afterSigningOutNothingIsLeft() {
         Browser owner = owner();
         assertThat(owner.cookie("gommage-session").isHttpOnly()).isTrue();
-        assertThat(owner.get(KEYS).headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(owner.get(KEYS).header("Cache-Control")).contains("no-store");
 
         assertThat(owner.post("/website/sign-out").status()).isEqualTo(204);
 
@@ -449,6 +492,13 @@ class WebsiteTests {
 
     private Browser browser() {
         return new Browser(port);
+    }
+
+    /** The other addresses of the website all begin with /website/, and answer the script in the pages. */
+    private List<Endpoint> pages() {
+        return Endpoint.ofTheWebsite(requestMappingHandlerMapping).stream()
+                .filter(endpoint -> !endpoint.pattern().startsWith("/website/"))
+                .toList();
     }
 
     private Browser owner() {

@@ -1,0 +1,105 @@
+/* No framework or web font: the pages stay small, and work on a server without internet access. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fff, #17181a);
+  --ink: light-dark(#16181a, #e4e6e8);
+  --faded: light-dark(#696e74, #989da3);
+  --edge: light-dark(#8a8f95, #6f757c);
+  --line: light-dark(#d9dcdf, #34383c);
+  --blue: light-dark(#1f55b0, #8ab2f5);
+  --red: light-dark(#b9331e, #f08c7a);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  max-width: 80rem;
+  margin: 0;
+  padding: 1rem clamp(1rem, 5vw, 4rem) 4rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+a { color: var(--blue); }
+h1 { margin: 2.5rem 0 1rem; font-size: 1.5rem; line-height: 1.25; }
+h1::first-letter { text-transform: uppercase; }
+h2 { margin: 2rem 0 .5rem; font-size: 1rem; }
+p { max-width: 42rem; margin: 0 0 1rem; }
+code, pre { font: 13px/1.5 ui-monospace, monospace; }
+.faded, .over { color: var(--faded); }
+.bad { color: var(--red); }
+
+/* They get the focus when they appear, for screen readers. There is nothing to press. */
+h1:focus, .new:focus { outline: none; }
+
+/* Only when the server takes its time, or it would flash up for a moment on every visit. */
+.late { animation: late 0s .5s both; }
+@keyframes late { from { visibility: hidden; } }
+
+/* Top of the page. The eraser rubs out the end of the name. */
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1.5rem; }
+header form { margin-left: auto; }
+header form, nav { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+[aria-current] { color: inherit; text-decoration: none; }
+.name { color: inherit; font-size: 1.25rem; font-weight: 700; letter-spacing: -.02em; text-decoration: none; white-space: nowrap; }
+.name span { mask-image: linear-gradient(105deg, #000 60%, #0004 92%); }
+.name img { width: 1em; height: 1em; margin-left: -.1em; }
+
+/* The sign-in page has nothing else at the top, so the name is its picture. */
+.front header { margin-top: 12vh; }
+.front .name { font-size: clamp(2.5rem, 14vw, 7rem); line-height: 1; letter-spacing: -.04em; }
+.front h1 { max-width: 34rem; margin-top: 1.5rem; font-size: 1.25rem; font-weight: 400; line-height: 1.4; }
+
+table { width: 100%; margin-bottom: 1rem; border-collapse: collapse; table-layout: fixed; }
+th, td { padding: .25rem 1.5rem .25rem 0; text-align: left; vertical-align: top; }
+th { border-bottom: 1px solid var(--line); color: var(--faded); font-weight: 400; }
+td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td a { text-decoration: none; }
+td a:hover, td a:focus { text-decoration: underline; }
+td a:focus-visible { outline-offset: -2px; }
+.work th:nth-child(2), .work th:nth-child(4) { width: 10rem; }
+.work th:nth-child(3) { width: 8rem; }
+.work th:nth-child(5) { width: 5rem; }
+.keys { max-width: 42rem; }
+.keys td { overflow-wrap: anywhere; white-space: normal; }
+.keys form { padding: .5rem 0 1rem; }
+.pages a { margin-right: 1rem; }
+
+pre {
+  max-height: 30rem;
+  margin: 0 0 1rem;
+  padding: .75rem 1rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* One click takes all of it. */
+.new pre { user-select: all; }
+
+input, button, .button {
+  padding: .4rem .8rem;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+button, .button { display: inline-block; border-color: var(--ink); cursor: pointer; text-decoration: none; }
+button:hover, .button, .button:hover { background: var(--ink); color: var(--paper); }
+.field { max-width: 30rem; margin: 1.5rem 0 2.5rem; }
+.field label { display: block; margin-bottom: .25rem; }
+.field input { width: 18rem; max-width: 100%; margin: 0 .25rem .5rem 0; }
+button.link, button.link:hover { padding: 0; border: 0; background: none; color: var(--blue); text-decoration: underline; }
+summary { cursor: pointer; color: var(--blue); }
+
+/* On a narrow screen a row is two lines: what it is, and the rest. */
+@media (max-width: 52rem) {
+  .work thead { position: absolute; clip-path: inset(50%); }
+  .work, .work tbody { display: block; }
+  .work tr { display: flex; flex-wrap: wrap; gap: 0 .75rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  .work td { padding: 0; }
+  .work td:first-child { flex: 0 0 100%; }
+}

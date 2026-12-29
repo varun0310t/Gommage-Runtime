@@ -4,7 +4,24 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
     repositories {
         mavenCentral()
+        // Node.js, which builds the website. Maven Central does not have it.
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    url = 'https://nodejs.org/dist'
+                    patternLayout {
+                        artifact 'v[revision]/node-v[revision]-[classifier].[ext]'
+                    }
+                    metadataSources {
+                        artifact()
+                    }
+                }
+            }
+            filter {
+                includeModule 'org.nodejs', 'node'
+            }
+        }
     }
 }
 
-include 'common', 'job-store', 'sandbox', 'api-service', 'worker-service'
+include 'common', 'job-store', 'sandbox', 'api-service', 'worker-service', 'website'

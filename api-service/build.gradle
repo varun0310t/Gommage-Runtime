@@ -5,6 +5,8 @@ plugins {
 dependencies {
     implementation project(':common')
     implementation project(':job-store')
+    // The website's pages, already built.
+    runtimeOnly project(':website')
     implementation libs.spring.boot.starter.webmvc
     implementation libs.spring.boot.starter.validation
     implementation libs.spring.boot.starter.kafka
