@@ -3,38 +3,51 @@ Gommage-Runtime is a distributed runtime that runs untrusted code from AI agents
 
 ## Running it locally
 
-You need Java 25 and Docker. Each line that starts a service keeps running, so use one terminal per service.
+You need Java 25 and Docker. The first build downloads everything else, also the Node.js that builds the website. Each line that starts a service keeps running, so use one terminal per service.
 
 ```bash
-docker compose up -d                              # PostgreSQL and Kafka
-./gradlew sandboxImages                           # the Python sandbox image and the session proxy image
-./gradlew :api-service:bootRun                    # API on http://localhost:8080
-./gradlew :worker-service:bootRun                 # a worker, which runs the jobs
+docker compose up -d                                              # PostgreSQL and Kafka
+./gradlew sandboxImages                                           # the Python sandbox image and the session proxy image
+./gradlew -q :api-service:bootRun --args='create-key me laptop'   # an account called me, and its first key
+./gradlew :api-service:bootRun                                    # API and website on http://localhost:8080
+./gradlew :worker-service:bootRun                                 # a worker, which runs the jobs
 ```
+
+The third line prints a key that starts with `gmg_`. Copy it, because it is shown only this once. Every request needs a key, on your own machine too. The examples below send it as `$AUTH`, which you set once in the terminal you type them in:
+
+```bash
+AUTH='Authorization: Bearer gmg_...'
+```
+
+To see what has run, open http://localhost:8080 in a browser and sign in with the same key. [Accounts and keys](#accounts-and-keys) is about giving each agent a key of its own, and other people an account of their own.
 
 To run a second worker on the same machine, give it its own name and its own internal port (the first one uses 8081): `GOMMAGE_WORKER_ID=worker-2 GOMMAGE_WORKER_PORT=8082 ./gradlew :worker-service:bootRun`. See [A worker's internal port](#a-workers-internal-port) for workers on other machines.
 
-The API listens on 127.0.0.1 only, because it has no authentication and anyone who can reach it can run code. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network, and keep it behind a firewall.
+The API listens on 127.0.0.1 only. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network. Keys then cross that network as plain text, so put [HTTPS](#https) in front unless you trust everyone on it.
 
 Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image and the `gommage-egress-proxy` image that sessions with network access use, and the tests create the shared `gommage-egress` network if it is missing.
 
 ## Running a job
 
 ```bash
-curl -X POST localhost:8080/api/v1/jobs -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/jobs -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"language": "python", "code": "print(\"hello\")"}'
 # {"id":"<job id>","status":"QUEUED"}
 
-curl localhost:8080/api/v1/jobs/<job id>
-# {"status":"SUCCEEDED","exitCode":0,"stdout":"hello\n", ...}
+curl localhost:8080/api/v1/jobs/<job id> -H "$AUTH"
+# {"id":"<job id>","status":"SUCCEEDED","failureReason":null,"exitCode":0,"stdout":"hello\n", ...,"createdBy":"laptop", ...}
 
-curl -X POST localhost:8080/api/v1/jobs/<job id>/cancel    # stops a queued or running job
+curl 'localhost:8080/api/v1/jobs?status=SUCCEEDED' -H "$AUTH"         # all jobs of your account, the newest first
+# {"jobs":[{"id":"<job id>","status":"SUCCEEDED","language":"python","createdBy":"laptop", ...}],
+#  "page":0,"size":20,"totalJobs":1,"totalPages":1}
+
+curl -X POST localhost:8080/api/v1/jobs/<job id>/cancel -H "$AUTH"    # stops a queued or running job
 ```
 
 ### Watching the output live
 
 ```bash
-curl -N localhost:8080/api/v1/jobs/<job id>/stream
+curl -N localhost:8080/api/v1/jobs/<job id>/stream -H "$AUTH"
 ```
 
 The answer is a stream of [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) that stays open while the job runs:
@@ -85,32 +98,34 @@ A job runs one piece of code in a new container that is removed afterwards. A se
 Only files carry over. Each exec is a new process that starts in `/workspace`: the files it writes there are there for the next exec, but its variables are gone when it ends.
 
 ```bash
-curl localhost:8080/api/v1/sessions/environments
+curl localhost:8080/api/v1/sessions/environments -H "$AUTH"
 # [{"name":"python","languages":["python","shell"],"network":"OFF","allowedHosts":[]},
 #  {"name":"python-pip","languages":["python","shell"],"network":"ALLOWLIST","allowedHosts":["pypi.org","files.pythonhosted.org"]}]
 
-curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/sessions -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"environment": "python", "size": "medium", "limits": {"idleTimeoutSec": 300}}'
 # 201 {"id":"<session id>","status":"ACTIVE","environment":"python","network":"OFF","allowedHosts":[],
 #      "size":"medium",
 #      "limits":{"cpuMillicores":1000,"memoryMb":1024,"workspaceMb":512,"processes":128,
 #                "idleTimeoutSec":300,"maxLifetimeSec":3600},
-#      "createdAt":"...","expiresAt":"...","lastUsedAt":"...","endedAt":null,"endReason":null}
+#      "createdBy":"laptop","createdAt":"...","expiresAt":"...","lastUsedAt":"...",
+#      "endedAt":null,"endReason":null}
 
-curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"language": "python", "code": "x = 42\nopen(\"notes.txt\", \"w\").write(\"hello\\n\")"}'
 # {"status":"SUCCEEDED","failureReason":null,"exitCode":0,"stdout":"","stderr":"","outputTruncated":false,"durationMs":72}
 
-curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"language": "shell", "code": "cat notes.txt"}'
 # {"status":"SUCCEEDED","exitCode":0,"stdout":"hello\n", ...}
 
-curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"language": "python", "code": "print(x)"}'
 # {"status":"FAILED","failureReason":"NON_ZERO_EXIT","exitCode":1,"stderr":"...NameError: name 'x' is not defined\n", ...}
 
-curl localhost:8080/api/v1/sessions/<session id>              # its status, and why it ended once it has
-curl -X DELETE localhost:8080/api/v1/sessions/<session id>    # 204: ends it and removes its container
+curl localhost:8080/api/v1/sessions/<session id> -H "$AUTH"              # its status, and why it ended once it has
+curl 'localhost:8080/api/v1/sessions?status=ACTIVE' -H "$AUTH"           # all running sessions of your account
+curl -X DELETE localhost:8080/api/v1/sessions/<session id> -H "$AUTH"    # 204: ends it and removes its container
 ```
 
 - An exec answers once it has ended, with the same values as a job: `SUCCEEDED`; `FAILED` with `failureReason` `NON_ZERO_EXIT`, `OOM_KILLED` or `SANDBOX_ERROR`; or `TIMED_OUT`.
@@ -130,7 +145,7 @@ A session is started at a size, which sets its CPU, the memory for its programs,
 | `large` | 2 cores | 2048 MB | 1024 MB | 256 |
 
 ```bash
-curl localhost:8080/api/v1/sessions/sizes
+curl localhost:8080/api/v1/sessions/sizes -H "$AUTH"
 # {"defaultSize":"small","sizes":[{"name":"small","cpuMillicores":500,"memoryMb":512,"workspaceMb":256,"processes":64}, ...]}
 ```
 
@@ -145,14 +160,14 @@ curl localhost:8080/api/v1/sessions/sizes
 The files in a session's `/workspace` can be listed, downloaded and uploaded without running code. A path is relative to `/workspace`, such as `data/sales.csv`.
 
 ```bash
-curl -T sales.csv localhost:8080/api/v1/sessions/<session id>/files/data/sales.csv
+curl -T sales.csv localhost:8080/api/v1/sessions/<session id>/files/data/sales.csv -H "$AUTH"
 # 201 {"path":"data/sales.csv","type":"FILE","size":32,"modifiedAt":"..."}
 
-curl localhost:8080/api/v1/sessions/<session id>/files
+curl localhost:8080/api/v1/sessions/<session id>/files -H "$AUTH"
 # {"files":[{"path":"data","type":"FOLDER","size":60,"modifiedAt":"..."},
 #           {"path":"data/sales.csv","type":"FILE","size":32,"modifiedAt":"..."}],"truncated":false}
 
-curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png
+curl -o plot.png localhost:8080/api/v1/sessions/<session id>/files/plot.png -H "$AUTH"
 ```
 
 - An upload is the raw request body. It creates the file's folders and replaces a file that is already there. It may be at most 1024 MB (`gommage.sessions.max-file-mb`), and has to fit in what is left of the session's `/workspace`, whose size comes from the session's size.
@@ -176,11 +191,11 @@ A session has no network unless its environment gives it some. The environment d
 The shipped `python-pip` environment can reach PyPI:
 
 ```bash
-curl -X POST localhost:8080/api/v1/sessions -H 'Content-Type: application/json' -d '{"environment": "python-pip"}'
+curl -X POST localhost:8080/api/v1/sessions -H "$AUTH" -H 'Content-Type: application/json' -d '{"environment": "python-pip"}'
 # 201 {"id":"<session id>","status":"ACTIVE","environment":"python-pip","network":"ALLOWLIST",
 #      "allowedHosts":["pypi.org","files.pythonhosted.org"], ...}
 
-curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H 'Content-Type: application/json' \
+curl -X POST localhost:8080/api/v1/sessions/<session id>/exec -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"language": "shell", "code": "pip install --quiet tabulate && python -c \"import tabulate\"", "timeoutSec": 60}'
 # {"status":"SUCCEEDED","failureReason":null,"exitCode":0, ...}
 ```
@@ -251,7 +266,7 @@ A session goes from `STARTING` to `ACTIVE` to `ENDED`. Once it has ended, `endRe
 | `START_FAILED` | Its container could not be started. The create answered 503. |
 | `CRASHED` | Its container stopped by itself. |
 
-The other errors: 400 for a request that breaks a rule, 404 for an unknown session, 409 for a session that is still starting, 429 for too many waiting execs, and 503 when no worker has room for a session of that size or the session's worker cannot be reached.
+The other errors: 400 for a request that breaks a rule, 401 without a key that works, 404 for an unknown session and for one of another account, 409 for a session that is still starting, 429 for too many waiting execs, and 503 when no worker has room for a session of that size or the session's worker cannot be reached.
 
 ### How a session travels
 
@@ -263,7 +278,9 @@ The other errors: 400 for a request that breaks a rule, 404 for an unknown sessi
 
 ### A worker's internal port
 
-Only the API calls a worker's internal port; clients never do. The port has no authentication: anyone who can reach it can start sessions and run code in them. It listens on 127.0.0.1:8081 by default (`GOMMAGE_WORKER_ADDRESS`, `GOMMAGE_WORKER_PORT`). A worker on another machine than the API has to listen on its private network address, such as `GOMMAGE_WORKER_ADDRESS=10.0.0.5`, and tell the API where that is with `GOMMAGE_WORKER_URL=http://10.0.0.5:8081`. Never make the port reachable from outside a private network.
+Only the API calls a worker's internal port; clients never do. Each time a worker starts, it makes a new key and stores it in its row of the `workers` table. The API reads it there and sends it with every call, and any call without it gets 401. The port listens on 127.0.0.1:8081 by default (`GOMMAGE_WORKER_ADDRESS`, `GOMMAGE_WORKER_PORT`). A worker on another machine than the API has to listen on its private network address, such as `GOMMAGE_WORKER_ADDRESS=10.0.0.5`, and tell the API where that is with `GOMMAGE_WORKER_URL=http://10.0.0.5:8081`. The key and the code are sent unencrypted, so never make the port reachable from outside a private network.
+
+Update the API and all its workers together. The API of one version and a worker of another may not agree on the tables and the key.
 
 ### Known limits
 
@@ -285,7 +302,7 @@ Only the API calls a worker's internal port; clients never do. The port has no a
 Of network access:
 
 - `ALLOWLIST` trusts everyone who can have an account on an allowed host: data can be uploaded there.
-- With `PUBLIC`, a name whose DNS answer changes between the proxy's check and its connection could slip through to an address it refuses. Only turn on `PUBLIC` on a machine you trust, until the worker's port has a secret.
+- With `PUBLIC`, a name whose DNS answer changes between the proxy's check and its connection could slip through to an address it refuses, on port 80 or 443: a web page of your router, for example, or a cloud's metadata. Only turn on `PUBLIC` where such an address gives nothing away.
 - A networked session's proxy uses up to 64 MB more, which `session-memory-mb` does not count. With 8 networked sessions that is 512 MB.
 - There is no bandwidth or request-rate limit, only the cap on connections.
 - A connection still open through the proxy when the session ends is not in the worker's log.
@@ -296,21 +313,25 @@ Of network access:
 
 ## Using it from an AI agent (MCP)
 
-The API also offers jobs and sessions as tools over [MCP](https://modelcontextprotocol.io), the protocol AI agents such as Claude Code use to find and call tools. The endpoint is `/mcp`, on the API's port. To add it to Claude Code:
+The API also offers jobs and sessions as tools over [MCP](https://modelcontextprotocol.io), the protocol AI agents such as Claude Code use to find and call tools. The endpoint is `/mcp`, on the API's port. To add it to Claude Code, with a key you made for this agent:
 
 ```bash
-claude mcp add --transport http gommage http://localhost:8080/mcp
+claude mcp add --transport http gommage http://localhost:8080/mcp --header "Authorization: Bearer gmg_..."
 ```
 
-The agent then has seven tools:
+Claude Code keeps the key in its own settings, where the model does not see it. Do not add `--scope project`: that writes the key into a file meant to be committed.
+
+The agent then has nine tools:
 
 | Tool | What it does |
 |---|---|
 | `run_code` | Runs code once in a new sandbox, as `POST /api/v1/jobs` does, and answers when it has ended: `status`, `exitCode`, `stdout` and `stderr`. A run that has not ended after 50 seconds comes back with its `jobId` and its status so far. |
 | `get_job` | A job's status, and its result once it has ended. For a run that `run_code` stopped waiting for. |
-| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, what it may reach on the network, its size and limits, and its `filesUrl`. Every argument is optional: the session is a `small` one in `python` unless the agent asks for another size or environment. |
+| `list_jobs` | The account's jobs, the newest first, without their output. `createdBy` says which key submitted each, so an agent finds what another one ran and reads it with `get_job`. |
+| `start_session` | Starts a session and answers with its `sessionId`, the languages it runs, what it may reach on the network, its size and limits, and its `filesUrl` and `filesKey`. Every argument is optional: the session is a `small` one in `python` unless the agent asks for another size or environment. |
 | `run_in_session` | Runs code in a session's `/workspace`, as an exec does, and answers when it has ended. |
 | `end_session` | Ends a session and removes its container. A session that has already ended stays as it is. |
+| `list_sessions` | The account's sessions, the newest first, each as `start_session` answers. With it an agent can go on in a session that another one started. |
 | `list_files` | Lists the files in a session's `/workspace`, as `GET /api/v1/sessions/{id}/files` does. |
 | `get_file` | Shows one file: a PNG, JPEG, GIF or WebP image of up to 1 MB as an image the model can look at, and a UTF-8 text file of up to 64 KB as its text. Any other file comes back as a link to download it from, with a `curl` command. |
 
@@ -320,35 +341,150 @@ run_code {"language": "python", "code": "print(2 + 2)"}
 ```
 
 - The tools check their arguments with the same rules and limits as the REST API. A mistake comes back as a tool error with the API's message, such as `Unsupported language 'ruby'. Supported: [python]`, so the agent can fix its call and try again. A program that fails is not a tool error: the answer says `FAILED` and why.
-- A file's bytes do not go through the model unless it should see them. `filesUrl`, such as `http://localhost:8080/api/v1/sessions/<id>/files`, is where the agent downloads and uploads files from its own shell: `curl -o plot.png <filesUrl>/plot.png` and `curl -T sales.csv <filesUrl>/data/sales.csv`.
+- A file's bytes do not go through the model unless it should see them. `filesUrl`, such as `http://localhost:8080/api/v1/sessions/<id>/files`, is where the agent downloads and uploads files from its own shell, with the session's `filesKey`:
+
+  ```bash
+  curl -H "Authorization: Bearer <filesKey>" -o plot.png <filesUrl>/plot.png
+  curl -H "Authorization: Bearer <filesKey>" -T sales.csv <filesUrl>/data/sales.csv
+  ```
+
+  The model has to see this key to write the command. So it opens the files of its one session and nothing else, and once the session has ended it opens nothing.
 - When the agent connects, the server tells it what a sandbox is: the folders it can write to, the limits, and how network access works. That text is `spring.ai.mcp.server.instructions` in the API's `application.yaml`, with the numbers filled in from the job and session settings, the list of sizes from `gommage.sessions.sizes`, and one line per environment from `gommage.sessions.environments`, such as `python-pip (python, shell): only pypi.org and files.pythonhosted.org`.
 - Every MCP request stands alone, so any API instance can answer it and an API restart loses nothing. A plain JSON-RPC request works without a handshake first:
 
 ```bash
-curl -X POST localhost:8080/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+curl -X POST localhost:8080/mcp -H "$AUTH" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
        "params": {"name": "run_code", "arguments": {"language": "python", "code": "print(2 + 2)"}}}'
 ```
 
-- A request from a web page gets 403, unless the page's origin is in `gommage.mcp.allowed-origins`, which is empty by default. A browser names the page in the `Origin` header, and without this check a page open in your browser could run code through a Gommage on localhost. Agents send no `Origin`, so they are not affected. To call `/mcp` from a page in a browser, add the page's origin, such as `http://localhost:6274` for the MCP Inspector's page.
+- A request from a web page gets 403, even with a key. The MCP specification asks servers for this check. A browser names the page in the `Origin` header, and agents send none, so they are not affected. `gommage.mcp.allowed-origins` lets through the origins you list, for a program that passes the header on.
 
 ### Limits of the MCP endpoint
 
-- There is no authentication, as with the REST API: anyone who can reach port 8080 can run code through `/mcp`. By default only this machine can.
+- The agent's program has to send the key in a header, as Claude Code does. One that can only sign in with OAuth, such as ChatGPT, cannot connect.
 - There is no live output. `run_code` answers once the job has ended, and stops waiting after 50 seconds.
 - `run_in_session` answers when the exec has ended, and an exec may first wait for the others in its session. That can take longer than the agent's client waits for a tool call. The exec still runs, but its answer is lost.
 - An argument a tool does not have is ignored, such as `timeout` instead of `timeoutSec`.
+- A page in a browser cannot call `/mcp`, not even one whose origin is allowed: its browser first asks for permission with a CORS preflight, and the API does not answer those.
 - The server speaks MCP version 2025-11-25. The newer 2026-07-28 needs Spring AI 2.1, which needs Spring Boot 4.2.
-- The `Origin` check only stops web pages, not other programs. It is not authentication.
 - There is no upload tool. An agent uploads through `filesUrl` with its own shell, and an agent without one can only write files through code.
-- `filesUrl` and the links of `get_file` use the host and port the agent called `/mcp` on. Behind a proxy that changes them, they point to the wrong place.
+- `filesUrl` and the links of `get_file` use the address the agent called `/mcp` on. Behind a proxy they point to the wrong place, unless the API is told to believe it, see [HTTPS](#https).
+
+## Accounts and keys
+
+Every job and session belongs to an account, and so does every key. All keys of one account see the same work, so your agents see what the others did, and so do you. Another account sees none of it.
+
+| Who asks for one of your jobs or sessions | Answer |
+|---|---|
+| You, or one of your agents | The job or session. `createdBy` is the name of the key that started it. |
+| Someone with a key of another account | 404, as if there were none |
+| Someone without a key, or with a revoked one | 401 |
+
+Give each agent a key of its own. Then you see which one did what, and can revoke one key without stopping the others.
+
+The same program runs in two ways, which differ only in who gets an account:
+
+| | For people you choose, the default | For everyone |
+|---|---|---|
+| Who gets an account | Those you make a key for with a command, and those whose GitHub names you list | Whoever signs in with GitHub |
+| A GitHub app | Only if you list GitHub names | Needed |
+| HTTPS | Needed, unless you trust everyone on the network | Needed |
+
+### For people you choose
+
+These commands run on the server's machine:
+
+```bash
+./gradlew -q :api-service:bootRun --args='create-key me claude-code'   # another key for your account
+./gradlew -q :api-service:bootRun --args='create-key friend laptop'    # a new account, and its first key
+./gradlew -q :api-service:bootRun --args='revoke-key me claude-code'   # its next request gets 401
+./gradlew -q :api-service:bootRun --args='list-keys'                   # the names of all keys, of every account
+```
+
+- They need only the database, so they work whether the API is running or not.
+- Only a hash of each key is stored. A lost key cannot be shown again: revoke it and make another.
+- An account uses a key's name only once, also after the key is revoked. So `createdBy` always means one key.
+- Jobs and sessions from before there were accounts belong to an account called `legacy`. Make a key for it to see them.
+
+### The website
+
+The website is on the API's port. It shows an account's sessions and jobs, which key started each, and a job's code and output, and keeps the lists up to date while you look. It cannot start anything.
+
+People sign in with an API key, or with GitHub if that is set up. A key only shows the work. Someone who came from GitHub can also make and revoke the account's keys, so a leaked key cannot be used to make more.
+
+The website and the API have separate doors. A sign-in opens only the website, and the API and `/mcp` take only keys, so another site that is open in your browser cannot run code with your sign-in. A sign-in ends when you sign out, after 12 hours without a visit, when the API restarts, or when the key it was made with is revoked.
+
+### Signing in with GitHub
+
+A person's first sign-in with GitHub makes their account, named as they are on GitHub. To set it up:
+
+1. On GitHub, go to Settings > Developer settings > OAuth apps and register a new one. The homepage URL is your server's address, such as `http://localhost:8080`. The authorization callback URL is that address followed by `/login/oauth2/code/github`.
+2. Generate a client secret there, and start the API with these variables. Keep the secret out of git.
+
+| Variable | Default | |
+|---|---|---|
+| `GOMMAGE_GITHUB_CLIENT_ID`, `GOMMAGE_GITHUB_CLIENT_SECRET` | none | The id and secret of that app. Without them the website takes only keys. |
+| `GOMMAGE_SIGN_UP_GITHUB_NAMES` | none | Who may sign in, by their GitHub names, such as `octocat,hubot`. |
+| `GOMMAGE_SIGN_UP_OPEN` | `false` | `true` lets in everyone on GitHub. Read [For everyone](#for-everyone) first. |
+
+- Open the website at the address you registered. If that is `localhost`, then `127.0.0.1` does not work.
+- Gommage only asks GitHub who someone is, and for no permission. It stores their GitHub number and name. The number finds their account again, also after they change their name.
+- A first sign-in never leads into an account made with a command, even one of the same name, because that name may be someone else's on GitHub. The new account is then called `octocat-2`. To use one account for both, sign in with GitHub first, and use the name of that account in `create-key`.
+- Someone you take off the list cannot sign in any more, but their keys go on working until you revoke them.
+- When someone on the list changes their name on GitHub, change the list too. Someone else can take the old name.
+
+### For everyone
+
+With `GOMMAGE_SIGN_UP_OPEN=true`, anyone on GitHub gets an account and can run code on your workers. The sign-in is only one part of a public service. Leave this off until you also have:
+
+- **Limits for each account.** There are none, so one account can take every place on the workers. It can also fill the database, because a job's `stdin` may have any size.
+- **A way to block an account.** You can revoke its keys, but its owner can make new ones.
+- **A stronger wall around the code.** Containers share the machine's kernel, so one bug in it could let a stranger out. gVisor and small virtual machines are the usual answers.
+- **Checks on new people**, such as asking for a card. Free computers attract people who mine cryptocurrency.
+- **HTTPS, and real passwords.** The PostgreSQL in `docker-compose.yml` has a password that everyone can read here, and Kafka has none.
+
+### HTTPS
+
+The API itself speaks only HTTP. Put a proxy that does HTTPS on the same machine, such as [Caddy](https://caddyserver.com) with this `Caddyfile`:
+
+```
+gommage.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Then start the API with `SERVER_FORWARDHEADERSSTRATEGY=native`, so that it believes the proxy about its address. Without it, GitHub is asked to send people back to an `http://` address, and agents get such links to their files.
+
+The API takes the address from the headers `X-Forwarded-Proto` and `X-Forwarded-Host`, which Caddy sends by itself, and only from a proxy with a private address. A proxy on another port than 443 also has to send `X-Forwarded-Port`.
+
+### Limits of accounts and keys
+
+- Every key of an account can do everything in it, such as end a session another agent is using. An agent that should be kept apart needs an account of its own.
+- Keys do not expire, and none is only for reading.
+- A revoked key stops at its next request. A live stream that is already open goes on until the job ends, or for 30 minutes at most.
+- The API keeps the website's sign-ins in memory. With several API instances, a browser has to reach the same one each time.
 
 ## Modules
 
 | Module | What it holds |
 |---|---|
 | `common` | Types shared by the services: job and session statuses, the Kafka messages and the worker's session requests |
-| `job-store` | The jobs, sessions and workers tables: their migrations, entities and status-change queries |
+| `job-store` | The tables, of jobs, sessions, workers, accounts, keys and people: their migrations, entities and status-change queries |
 | `sandbox` | Runs one job, or a session's execs, in Docker containers |
-| `api-service` | The REST API, and the MCP endpoint for agents. Places sessions on workers and passes their execs on. Never runs code and never talks to Docker |
+| `api-service` | The REST API, the MCP endpoint for agents and the website for people. Knows whose key is whose. Places sessions on workers and passes their execs on. Never runs code and never talks to Docker |
 | `worker-service` | Takes jobs from Kafka and runs them, and holds sessions on its internal port. Start as many as you need |
+| `website` | The website's pages, in React and TypeScript. The API serves them |
+
+## Changing the website
+
+The pages are in `website/src`, and [main.tsx](website/src/main.tsx) lists them. While the API is running, this command shows them on http://localhost:5173, with each change as soon as you save it:
+
+```bash
+./gradlew :website:dev
+```
+
+- Sign in there with a key. To use GitHub, sign in on http://localhost:8080 first. Your browser uses that sign-in on both.
+- The API has the pages in its own jar, so there a change shows after the next start.
+- You need no Node.js of your own. To add a package, use the one that Gradle downloaded: `cd website && PATH="$PWD/build/node/bin:$PATH" npm install <package>`.
+- The pages ask the API for what they show, under `/website/`. Those addresses are only for the pages and may change at any time. Programs use the REST API.

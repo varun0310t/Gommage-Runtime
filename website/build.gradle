@@ -41,6 +41,8 @@ Closure npm = { Exec task, String... arguments ->
     // npm and the programs that it starts look for node here.
     task.environment 'PATH', "$nodeFolder/bin:${System.getenv('PATH')}"
     task.environment 'npm_config_cache', layout.buildDirectory.dir('npm-cache').get().asFile
+    // So that -q hides it. The first build may be the one of create-key, which should print only the key.
+    task.logging.captureStandardOutput LogLevel.LIFECYCLE
 }
 
 tasks.register('installPackages', Exec) {
