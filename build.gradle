@@ -8,6 +8,19 @@ allprojects {
     version = '0.1.0-SNAPSHOT'
 }
 
+/**
+ * From .env, one NAME=value on each line. Git ignores that file, so it can hold passwords and secrets.
+ * A variable that is set in the terminal goes before it.
+ */
+Map<String, String> ownSettings() {
+    File file = file('.env')
+    return (file.exists() ? file.readLines() : [])*.trim()
+            .findAll { it.contains('=') && !it.startsWith('#') }
+            .collectEntries { it.split('=', 2)*.trim() }
+            .collectEntries { name, value -> [name, value.replaceAll(/^(["'])(.*)\1$/, '$2')] }
+            .findAll { name, value -> System.getenv(name) == null }
+}
+
 subprojects {
     apply plugin: 'java'
 
@@ -27,6 +40,11 @@ subprojects {
         implementation platform(rootProject.libs.spring.boot.bom)
         testImplementation rootProject.libs.junit.jupiter
         testRuntimeOnly rootProject.libs.junit.launcher
+    }
+
+    // bootRun, of both services. The tests do without .env, so that they are the same for everyone.
+    tasks.withType(JavaExec).configureEach {
+        environment ownSettings()
     }
 
     tasks.withType(Test).configureEach {

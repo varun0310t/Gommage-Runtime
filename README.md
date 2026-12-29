@@ -25,6 +25,21 @@ To run a second worker on the same machine, give it its own name and its own int
 
 The API listens on 127.0.0.1 only. To reach it from other machines, give it an address with `GOMMAGE_API_ADDRESS`, such as `0.0.0.0` for every network. Keys then cross that network as plain text, so put [HTTPS](#https) in front unless you trust everyone on it.
 
+### Your own settings
+
+The variables that this page names can go into a file called `.env` in this folder, one on each line. It is the place for passwords and secrets, because git ignores it:
+
+```
+GOMMAGE_GITHUB_CLIENT_ID=...
+GOMMAGE_GITHUB_CLIENT_SECRET=...
+```
+
+- `bootRun` reads it, for the API, for a worker and for commands such as `create-key`. A change counts from the next start.
+- A variable that is set in the terminal goes before the file.
+- The tests do not read it. A service that is started in another way, such as from an editor, does not either.
+
+### Running the tests
+
 Run the tests with `./gradlew build`. They start their own PostgreSQL and Kafka containers and run real jobs in containers, so Docker must be running. The build also builds the `sandbox-python` image and the `gommage-egress-proxy` image that sessions with network access use, and the tests create the shared `gommage-egress` network if it is missing.
 
 ## Running a job
@@ -420,7 +435,7 @@ The website and the API have separate doors. A sign-in opens only the website, a
 A person's first sign-in with GitHub makes their account, named as they are on GitHub. To set it up:
 
 1. On GitHub, go to Settings > Developer settings > OAuth apps and register a new one. The homepage URL is your server's address, such as `http://localhost:8080`. The authorization callback URL is that address followed by `/login/oauth2/code/github`.
-2. Generate a client secret there, and start the API with these variables. Keep the secret out of git.
+2. Generate a client secret there, put these variables into [`.env`](#your-own-settings), and start the API.
 
 | Variable | Default | |
 |---|---|---|
@@ -454,7 +469,7 @@ gommage.example.com {
 }
 ```
 
-Then start the API with `SERVER_FORWARDHEADERSSTRATEGY=native`, so that it believes the proxy about its address. Without it, GitHub is asked to send people back to an `http://` address, and agents get such links to their files.
+Then start the API with `SERVER_FORWARDHEADERSSTRATEGY=native` in its [settings](#your-own-settings), so that it believes the proxy about its address. Without it, GitHub is asked to send people back to an `http://` address, and agents get such links to their files.
 
 The API takes the address from the headers `X-Forwarded-Proto` and `X-Forwarded-Host`, which Caddy sends by itself, and only from a proxy with a private address. A proxy on another port than 443 also has to send `X-Forwarded-Port`.
 
